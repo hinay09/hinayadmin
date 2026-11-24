@@ -125,7 +125,7 @@ hinay-admin/
 │   │   ├── middleware                   # CORS / RequestId / 限流 / 安全头 / 操作日志 / 访问日志 / Auth / Casbin
 │   │   ├── storage                      # 文件存储抽象 (本地 / S3 兼容, 预签名直传)
 │   │   ├── consts                       # 常量与上下文 Key
-│   │   └── packed                       # 注册 MySQL/Redis 驱动
+│   │   └── packed                       # 资源打包入口 (gres; 数据库驱动在 main.go 导入)
 │   ├── utility/
 │   │   ├── jwtx                         # JWT 签发/校验/黑名单
 │   │   ├── crudgen                      # CRUD 代码生成核心 (DDL 解析/模板, CLI 与网页共用)
@@ -198,8 +198,8 @@ mysql -uroot -p hinay_admin < manifest/sql/init.sql
 
 > [!NOTE]
 > **多数据库支持范围**: 后端经 ormfill 驱动钩子 (审计字段填充 + 租户行级隔离注入) 支持
-> **MySQL / PostgreSQL / SQLite / 达梦 DM8**。切换方式: `server/internal/packed/packed.go`
-> 改为空白导入 `ormfill/driver/<pgsql|sqlite|dm>` 并同步 `database.default.type`
+> **MySQL / PostgreSQL / SQLite / 达梦 DM8**。切换方式: `server/main.go` 改为空白导入
+> `ormfill/driver/<pgsql|sqlite|dm>` 并同步 `database.default.type`
 > (配错时启动守卫直接拒绝启动)。但**初始化基线 `init.sql` 仅提供 MySQL 版本** ——
 > 其余数据库需自行转换建表脚本。达梦注意: 业务列/索引名避免含 `index` 字样
 > (gf 达梦驱动会改写该类标识符), 部署前提与各方言限制详见
