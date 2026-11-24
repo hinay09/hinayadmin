@@ -2,7 +2,7 @@
 
 通用后台管理系统脚手架, 前后端分离架构。
 
-- 后端: Go 1.26 + GoFrame v2.10 + MySQL + Redis + JWT + Casbin v2
+- 后端: Go 1.26 + GoFrame v2.10 + MySQL (默认; 可切换 PostgreSQL/SQLite/达梦 DM8) + Redis + JWT + Casbin v2
 - 前端: Nuxt 4 + Vue 3 + Element Plus + Pinia + ECharts (TypeScript)
 
 > [!WARNING]
@@ -182,6 +182,7 @@ hinay-admin/
 - Go >= 1.26 (见 `server/go.mod`)
 - Node.js >= 18 (推荐 20)
 - MySQL >= 8.0 (兼容 5.7+)
+- 其他数据库 (可选): PostgreSQL / SQLite / 达梦 DM8 —— 初始化脚本需自行从 `init.sql` 转换, 见下方说明
 - Redis >= 5.0
 
 ### 2. 初始化数据库
@@ -194,6 +195,15 @@ make initdb DB_USER=root DB_PASS=yourpass DB_NAME=hinay_admin
 # 或手动 (init.sql 为全量基线, 幂等可重跑):
 mysql -uroot -p hinay_admin < manifest/sql/init.sql
 ```
+
+> [!NOTE]
+> **多数据库支持范围**: 后端经 ormfill 驱动钩子 (审计字段填充 + 租户行级隔离注入) 支持
+> **MySQL / PostgreSQL / SQLite / 达梦 DM8**。切换方式: `server/internal/packed/packed.go`
+> 改为空白导入 `ormfill/driver/<pgsql|sqlite|dm>` 并同步 `database.default.type`
+> (配错时启动守卫直接拒绝启动)。但**初始化基线 `init.sql` 仅提供 MySQL 版本** ——
+> 其余数据库需自行转换建表脚本。达梦注意: 业务列/索引名避免含 `index` 字样
+> (gf 达梦驱动会改写该类标识符), 部署前提与各方言限制详见
+> `server/internal/logic/ormfill/dialect.go` 头注释。
 
 `init.sql` 会创建以下表并写入种子数据:
 
