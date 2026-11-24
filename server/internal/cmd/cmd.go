@@ -20,6 +20,7 @@ import (
 	"hinay.cn/admin/internal/controller/message"
 	"hinay.cn/admin/internal/controller/post"
 	"hinay.cn/admin/internal/logic/casbinx"
+	"hinay.cn/admin/internal/logic/ormfill"
 	"hinay.cn/admin/internal/middleware"
 	"hinay.cn/admin/internal/service"
 	"hinay.cn/admin/internal/storage"
@@ -32,6 +33,12 @@ var Main = gcmd.Command{
 	Usage: "main",
 	Brief: "start http server",
 	Func: func(ctx context.Context, _ *gcmd.Parser) error {
+		// 数据库类型守卫 (须在任何数据库访问之前): 配置的 database.*.type 必须已装
+		// ormfill 钩子 (审计填充 + 租户注入), 否则拒绝启动 —— 静默失效比启动失败危险。
+		if err := ormfill.Guard(ctx); err != nil {
+			return err
+		}
+
 		// 预加载 Casbin 策略 (失败仅打日志, 不阻断启动)
 		if _, err := casbinx.Reload(ctx); err != nil {
 			g.Log().Warningf(ctx, "casbin reload on startup failed: %v", err)

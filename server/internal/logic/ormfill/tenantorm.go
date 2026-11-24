@@ -1,8 +1,11 @@
 // tenantorm.go —— 租户行级隔离注入 (docs/multi-tenant.md §3.2 定稿实现)。
 //
-// 与审计字段填充 (ormfill.go) 同层同风格: 在同一个 Driver 上重写驱动回调,
+// 与审计字段填充 (ormfill.go) 同处一个钩子层 (driver.go 的 hookDB):
 // SELECT/裸查询/事务全链路收口于 DoQuery, 写路径收口于 DoInsert/DoUpdate/DoDelete,
 // 手写 DML (tx.Exec / DB().Exec) 收口于 DoExec 并 fail-close。
+//
+// 数据库无关: 本文件只做 SQL 结构分析, 标识符引号与字面量规则一律取自 Dialect 方言档
+// (dialect.go), 涉及引号的函数均为 Dialect 的方法。
 //
 // 注入规则:
 //   - ctx 有租户且 Inject=true (普通租户用户 / 平台超管代运维切换后) → 注入该租户;
@@ -24,12 +27,10 @@ package ormfill
 
 import (
 	"context"
-	"database/sql"
 	"strings"
 
 	"github.com/gogf/gf/v2/database/gdb"
 	"github.com/gogf/gf/v2/errors/gerror"
-	"github.com/gogf/gf/v2/frame/g"
 
 	"hinay.cn/admin/internal/consts"
 	"hinay.cn/admin/internal/model"
@@ -93,7 +94,7 @@ func errTenantRefused(reason string) error {
 // SELECT 受控改写 (纯函数, 表驱动测试见 tenantorm_test.go)
 // ---------------------------------------------------------------------------
 
-// tenantInjectSelect 对最终 SELECT SQL 做保守租户条件改写。
+// injectSelect 对最终 SELECT SQL 做保守租户条件改写。
 // 返回改写后的 sql 与 args; changed=false 表示无需改写 (原样放行);
 // err != nil 表示 fail-close (拒绝执行)。
 //
@@ -103,17 +104,17 @@ func errTenantRefused(reason string) error {
 // 以及 gdb 对 GROUP BY 模型分页计数的固定包装 SELECT COUNT(1) FROM (…) alias
 // (递归改写内层)。其余形态 (子查询/派生表/UNION/逗号多表/RIGHT JOIN 隔离表等)
 // 一律 fail-close。
-func tenantInjectSelect(sql string, args []any, tid uint64) (outSQL string, outArgs []any, changed bool, err error) {
-	return tenantInjectSelectDepth(sql, args, tid, 0)
+func (d Dialect) injectSelect(sql string, args []any, tid uint64) (outSQL string, outArgs []any, changed bool, err error) {
+	return d.injectSelectDepth(sql, args, tid, 0)
 }
 
 const maxWrapperDepth = 2 // COUNT 包装递归上限 (gdb 只产一层, 手写嵌套按深度熔断)
 
-func tenantInjectSelectDepth(sql string, args []any, tid uint64, depth int) (outSQL string, outArgs []any, changed bool, err error) {
-	masked, merr := maskLiterals(sql)
+func (d Dialect) injectSelectDepth(sql string, args []any, tid uint64, depth int) (outSQL string, outArgs []any, changed bool, err error) {
+	masked, merr := d.maskLiterals(sql)
 	if merr != nil {
-		// 引号未闭合等无法分析的形态: 保守拒绝 (该语句本身也过不了 MySQL 解析)
-		return "", nil, false, errTenantRefused("SQL 字面量引号未闭合, 无法安全分析")
+		// 引号未闭合 / 方言二义形态等无法分析的语句: 保守拒绝 (该语句本身也过不了目标数据库解析)
+		return "", nil, false, errTenantRefused("SQL 字面量无法安全分析: " + merr.Error())
 	}
 
 	// 白名单表出现扫描: 无出现 → 无论何种形态均原样放行 (information_schema/VERSION 等)
@@ -122,15 +123,14 @@ func tenantInjectSelectDepth(sql string, args []any, tid uint64, depth int) (out
 		return sql, args, false, nil
 	}
 
-	// 首关键词门禁: SELECT 进入改写; SHOW/DESC/DESCRIBE/SET 为元数据放行;
+	// 首关键词门禁: SELECT 进入改写; 方言档登记的元数据语句 (MySQL: SHOW/DESC/DESCRIBE/SET) 放行;
 	// 其余首关键词 (WITH/EXPLAIN 等, gf ORM 不生成, 必为手写) 一律 fail-close。
 	head := firstKeyword(masked)
-	switch head {
-	case "SELECT":
-	case "SHOW", "DESC", "DESCRIBE", "SET":
+	if head != "SELECT" {
+		if !d.isMetadataKeyword(head) {
+			return "", nil, false, errTenantRefused("首关键词 " + head + " 不在允许改写范围 (CTE/EXPLAIN 等手写语句)")
+		}
 		return sql, args, false, nil
-	default:
-		return "", nil, false, errTenantRefused("首关键词 " + head + " 不在允许改写范围 (CTE/EXPLAIN 等手写语句)")
 	}
 
 	// 异常形态 fail-close: UNION (任意位置, 含子查询内) / 语句内分号
@@ -143,11 +143,11 @@ func tenantInjectSelectDepth(sql string, args []any, tid uint64, depth int) (out
 
 	// gdb 分页 COUNT 包装 (GROUP BY 模型): SELECT COUNT(1) FROM (<inner>) alias ——
 	// 外层不引用任何表, 隔离只能落在内层 → 递归改写内层, 内层拒则整体拒。
-	if inStart, inEnd, ok := unwrapCountWrapper(masked); ok {
+	if inStart, inEnd, ok := d.unwrapCountWrapper(masked); ok {
 		if depth >= maxWrapperDepth {
 			return "", nil, false, errTenantRefused("COUNT 包装嵌套超深 (非 gdb 生成形态)")
 		}
-		innerOut, innerArgs, innerChanged, ierr := tenantInjectSelectDepth(sql[inStart:inEnd], args, tid, depth+1)
+		innerOut, innerArgs, innerChanged, ierr := d.injectSelectDepth(sql[inStart:inEnd], args, tid, depth+1)
 		if ierr != nil {
 			return "", nil, false, ierr
 		}
@@ -158,12 +158,12 @@ func tenantInjectSelectDepth(sql string, args []any, tid uint64, depth int) (out
 		return out, innerArgs, true, nil
 	}
 
-	// 顶层 FROM 解析主表 (去反引号/库名前缀, 保留别名)
+	// 顶层 FROM 解析主表 (去引号/库名前缀, 保留别名)
 	fromPos := keywordAtDepth0(masked, 0, "FROM")
 	if fromPos < 0 {
 		return "", nil, false, errTenantRefused("未找到顶层 FROM 子句")
 	}
-	main, perr := parseTableRef(masked, fromPos+4)
+	main, perr := d.parseTableRef(masked, fromPos+4)
 	if perr != nil {
 		return "", nil, false, errTenantRefused(perr.Error())
 	}
@@ -173,7 +173,7 @@ func tenantInjectSelectDepth(sql string, args []any, tid uint64, depth int) (out
 
 	// FROM 区域边界 (WHERE / 尾部子句关键词之前) 与逗号多表 fail-close
 	wherePos := keywordAtDepth0(masked, main.compEnd, "WHERE")
-	tailPos := earliestTailKeyword(masked, main.compEnd)
+	tailPos := d.earliestTailKeyword(masked, main.compEnd)
 	regionEnd := len(masked)
 	if wherePos >= 0 && wherePos < regionEnd {
 		regionEnd = wherePos
@@ -186,7 +186,7 @@ func tenantInjectSelectDepth(sql string, args []any, tid uint64, depth int) (out
 	}
 
 	// 顶层 JOIN 序列解析 (gdb 结构化形态)
-	joins, jerr := parseFromJoins(masked, main.next, regionEnd)
+	joins, jerr := d.parseFromJoins(masked, main.next, regionEnd)
 	if jerr != nil {
 		return "", nil, false, errTenantRefused(jerr.Error())
 	}
@@ -245,7 +245,7 @@ func tenantInjectSelectDepth(sql string, args []any, tid uint64, depth int) (out
 		return "", nil, false, errTenantRefused("字段区存在占位符, 参数顺序无法保证")
 	}
 	// 占位符与参数数量必须一致 (按位拼接的前置不变量; gdb 生成语句天然满足,
-	// 手写错配语句防越界, 交给 MySQL 也过不了)。
+	// 手写错配语句防越界, 交给数据库也过不了)。
 	if strings.Count(masked, "?") != len(args) {
 		return "", nil, false, errTenantRefused("占位符与参数数量不一致, 无法安全注入")
 	}
@@ -263,9 +263,9 @@ func tenantInjectSelectDepth(sql string, args []any, tid uint64, depth int) (out
 	if main.alias != "" {
 		mainQual = main.alias
 	}
-	mainCol := "`" + tenantColumn + "`=?"
+	mainCol := d.quoteWord(tenantColumn) + "=?"
 	if anyIsolatedJoin {
-		mainCol = "`" + mainQual + "`.`" + tenantColumn + "`=?"
+		mainCol = d.quoteColumn(mainQual, tenantColumn) + "=?"
 	}
 
 	type injectPoint struct {
@@ -287,7 +287,7 @@ func tenantInjectSelectDepth(sql string, args []any, tid uint64, depth int) (out
 			injectPoint{pos: joins[i].onOpen + 1, frag: "("},
 			injectPoint{
 				pos:  joins[i].onClose,
-				frag: ") AND `" + q + "`.`" + tenantColumn + "`=?",
+				frag: ") AND " + d.quoteColumn(q, tenantColumn) + "=?",
 				k:    strings.Count(masked[:joins[i].onClose], "?"),
 			},
 		)
@@ -359,75 +359,15 @@ func tenantInjectSelectDepth(sql string, args []any, tid uint64, depth int) (out
 }
 
 // ---------------------------------------------------------------------------
-// 驱动回调重写 (DoInsert/DoUpdate 在 ormfill.go 中叠加审计填充后调用本包钩子)
+// 写路径注入钩子 (由 driver.go 的 hookDB 在 DoInsert/DoUpdate/DoDelete 中调用)
 // ---------------------------------------------------------------------------
 
-// DoQuery SELECT 全链路收口 (Model 查询/裸查询/事务)。
-func (d *Driver) DoQuery(ctx context.Context, link gdb.Link, sql string, args ...any) (gdb.Result, error) {
-	if tid, ok := injectTenant(ctx); ok {
-		newSQL, newArgs, _, err := tenantInjectSelect(sql, args, tid)
-		if err != nil {
-			g.Log().Errorf(ctx, "tenantorm refuse: %v | sql=%.200s", err, sql)
-			return nil, err
-		}
-		sql, args = newSQL, newArgs
-	}
-	return d.Driver.DoQuery(ctx, link, sql, args...)
-}
-
-// structuredExecKey 标记"本语句由 DoInsert/DoUpdate/DoDelete 结构化路径生成"。
-// 背景 (2026-10-11 e2e 实测发现): gdb 的 Core.DoInsert/DoUpdate/DoDelete 在组装
-// 最终 SQL 后同样汇入 DoExec 执行 —— DoExec 不能无差别 fail-close, 否则全部
-// ORM 结构化写在租户语境下被误杀。打标后的内部汇聚语句放行 (租户注入已在
-// DoInsert/DoUpdate/DoDelete 层完成), 未打标的外部裸调用 (tx.Exec / DB().Exec)
-// 才进入 fail-close 判定。
-type structuredExecKey struct{}
-
-func withStructuredExec(ctx context.Context) context.Context {
-	return context.WithValue(ctx, structuredExecKey{}, true)
-}
-
-func fromStructuredExec(ctx context.Context) bool {
-	v, _ := ctx.Value(structuredExecKey{}).(bool)
-	return v
-}
-
-// DoExec 手写语句收口: 租户注入语境下语句引用白名单表 → fail-close
-// (INSERT…SELECT / REPLACE / ON DUPLICATE KEY / 裸 UPDATE/DELETE 无安全注入点,
-// 唯一合法出路是改走 ORM 结构化方法; 平台 ctx 放行, 租户创建等事务依赖此语义)。
-func (d *Driver) DoExec(ctx context.Context, link gdb.Link, sql string, args ...any) (sql.Result, error) {
-	if !fromStructuredExec(ctx) {
-		if tid, ok := injectTenant(ctx); ok {
-			masked, merr := maskLiterals(sql)
-			if merr != nil {
-				return nil, errTenantRefused("SQL 字面量引号未闭合, 无法安全分析")
-			}
-			if len(whitelistOccurrences(masked)) > 0 {
-				rerr := errTenantRefused("租户上下文禁止手写 DML 引用隔离表")
-				g.Log().Errorf(ctx, "tenantorm refuse exec (tenant=%d): %v | sql=%.200s", tid, rerr, sql)
-				return nil, rerr
-			}
-		}
-	}
-	return d.Driver.DoExec(ctx, link, sql, args...)
-}
-
-// DoDelete 硬删路径注入 (软删在 Model 层已转 UPDATE, 走 DoUpdate)。
-func (d *Driver) DoDelete(ctx context.Context, link gdb.Link, table string, condition string, args ...any) (sql.Result, error) {
-	if cond, newArgs, err := tenantCondUpdate(ctx, table, condition, args); err != nil {
-		return nil, err
-	} else if cond != condition || len(newArgs) != len(args) {
-		condition, args = cond, newArgs
-	}
-	return d.Driver.DoDelete(withStructuredExec(ctx), link, table, condition, args...)
-}
-
-// tenantFillInsert INSERT 注入钩子: 白名单表每条 record 无条件写 tenant_id
+// fillInsert INSERT 注入钩子: 白名单表每条 record 无条件写 tenant_id
 // (与 create_id 同点叠加; 开启态平台语境不注入时业务显式写入的 tenant_id 生效,
 // 关闭态恒定覆盖为平台租户 1)。
-func tenantFillInsert(ctx context.Context, table string, list gdb.List) {
+func (d Dialect) fillInsert(ctx context.Context, table string, list gdb.List) {
 	if tid, ok := injectTenant(ctx); ok {
-		if _, whitelisted := tenantTables[normalizeTable(table)]; whitelisted {
+		if _, whitelisted := tenantTables[d.normalizeTable(table)]; whitelisted {
 			for _, record := range list {
 				record[tenantColumn] = tid
 			}
@@ -435,66 +375,86 @@ func tenantFillInsert(ctx context.Context, table string, list gdb.List) {
 	}
 }
 
-// tenantCondUpdate UPDATE/DELETE 注入钩子: condition 追加 AND `tenant_id`=? (args 末尾追加)。
-// condition 含 tenant_id token → fail-close: 租户条件只由注入器管理, 业务代码禁止手写。
+// condUpdate UPDATE/DELETE 注入钩子: condition 追加 AND tenant_id=? (args 末尾追加,
+// 列引用形态取自方言档)。condition 含 tenant_id token → fail-close: 租户条件只由注入器
+// 管理, 业务代码禁止手写。
 // 注意 (2026-10-11 e2e 实测): gdb DoUpdate 以 "UPDATE %s SET %s%s" 直接拼接,
 // condition 约定带前导空格 (形如 " WHERE (...)") —— 此处不得 TrimSpace,
 // 空条件时须自带 " WHERE " 前缀。
-func tenantCondUpdate(ctx context.Context, table, condition string, args []any) (string, []any, error) {
+func (d Dialect) condUpdate(ctx context.Context, table, condition string, args []any) (string, []any, error) {
 	tid, ok := injectTenant(ctx)
 	if !ok {
 		return condition, args, nil
 	}
-	if _, whitelisted := tenantTables[normalizeTable(table)]; !whitelisted {
+	if _, whitelisted := tenantTables[d.normalizeTable(table)]; !whitelisted {
 		return condition, args, nil
 	}
-	if masked, merr := maskLiterals(condition); merr == nil && indexWord(masked, tenantColumn, 0) >= 0 {
-		return "", nil, errTenantRefused("业务代码禁止手写 tenant_id 条件 (租户条件仅由注入器管理)")
+	if masked, merr := d.maskLiterals(condition); merr == nil && indexWord(masked, tenantColumn, 0) >= 0 {
+		return "", nil, errTenantRefused("业务代码禁止手写 tenant_id 条件 (租户条件仅注入器管理)")
 	}
 	if strings.TrimSpace(condition) == "" {
-		return " WHERE `" + tenantColumn + "` = ?", append(args, tid), nil
+		return " WHERE " + d.quoteWord(tenantColumn) + " = ?", append(args, tid), nil
 	}
-	return condition + " AND `" + tenantColumn + "` = ?", append(args, tid), nil
+	return condition + " AND " + d.quoteWord(tenantColumn) + " = ?", append(args, tid), nil
 }
 
 // ---------------------------------------------------------------------------
 // 词法工具 (遮蔽/关键词定位/表名解析) —— 纯函数, tenantorm_test.go 单测覆盖
 // ---------------------------------------------------------------------------
 
-// maskLiterals 将 '...' 与 "..." 字面量内容替换为等长空格 (保留引号本身),
-// 防字面量内出现 WHERE/表名等字样导致定位漂移; 引号未闭合返回错误。
-// 支持 SQL 转义: 同引号双写 (” / "") 与反斜杠转义下一字符。
-func maskLiterals(s string) (string, error) {
+// maskLiterals 将字符串字面量 (定界符取自方言档 StringQuotes) 内容替换为等长空格
+// (保留引号本身), 防字面量内出现 WHERE/表名等字样导致定位漂移; 引号未闭合返回错误。
+// 标识符引号不遮蔽 —— 标识符内容必须保持可见, 供白名单表名扫描。
+// 支持 SQL 转义: 同引号双写 (连续两个相同引号) 与反斜杠转义下一字符; 反斜杠转义对整个
+// 字面量生效还是仅对带前缀的字面量生效, 由方言档决定 (MySQL 全局, PG 仅 E'…' 前缀)。
+// 方言档登记的二义形态 (拒绝前缀串 / 普通串反斜杠 / 残留 $) 同样在此返回错误,
+// 由调用方转为 fail-close —— 词法层分不清配对的字面量会把真实代码遮掉, 是 fail-open 方向。
+func (d Dialect) maskLiterals(s string) (string, error) {
 	b := []byte(s)
 	var quote byte
+	escaped := false // 当前字面量是否按反斜杠转义处理
 	for i := 0; i < len(b); i++ {
 		c := b[i]
 		if quote == 0 {
-			if c == '\'' || c == '"' {
+			if d.isStringQuote(c) {
+				switch d.stringPrefixKind(b, i) {
+				case prefixEscape:
+					escaped = true // E'…' 串: 反斜杠转义
+				case prefixReject:
+					return "", gerror.Newf("字符串前缀 %q 的转义语义未证实", string(b[i-1]))
+				default:
+					escaped = d.BackslashEscape
+				}
 				quote = c
 			}
 			continue
 		}
-		switch c {
-		case '\\':
+		switch {
+		case c == '\\' && escaped:
 			if i+1 >= len(b) {
-				return "", gerror.New("unterminated escape")
+				return "", gerror.New("转义序列未闭合")
 			}
 			b[i], b[i+1] = ' ', ' '
 			i++
-		case quote:
+		case c == quote:
 			if i+1 < len(b) && b[i+1] == quote { // '' / "" 转义
 				b[i], b[i+1] = ' ', ' '
 				i++
 			} else {
 				quote = 0 // 字面量闭合
+				escaped = false
 			}
+		case c == '\\' && d.RejectBackslashInPlain:
+			return "", gerror.New("普通字符串字面量含反斜杠 (转义语义随服务器设置二义)")
 		default:
 			b[i] = ' '
 		}
 	}
 	if quote != 0 {
-		return "", gerror.New("unterminated literal")
+		return "", gerror.New("字面量引号未闭合")
+	}
+	if d.RejectMaskedDollar && strings.IndexByte(string(b), '$') >= 0 {
+		return "", gerror.New("字符串字面量之外存在 '$' (美元引号定界符/手写占位符无法安全配对)")
 	}
 	return string(b), nil
 }
@@ -588,16 +548,11 @@ func keywordAtDepth0(masked string, from int, word string) int {
 	return -1
 }
 
-// tailKeywords 尾部子句关键词 (注入点兜底定位): 无 WHERE 时在其前插入 WHERE。
-var tailKeywords = []string{
-	"ORDER BY", "GROUP BY", "HAVING", "LIMIT",
-	"FOR UPDATE", "FOR SHARE", "LOCK IN SHARE MODE", "PROCEDURE",
-}
-
-// earliestTailKeyword 在 [from, len) 顶层查找最早出现的尾部子句关键词, 返回位置。
-func earliestTailKeyword(masked string, from int) int {
+// earliestTailKeyword 在 [from, len) 顶层查找最早出现的尾部子句关键词 (方言档
+// TailKeywords), 返回位置; 注入点兜底定位: 无 WHERE 时在其前插入 WHERE。
+func (d Dialect) earliestTailKeyword(masked string, from int) int {
 	best := -1
-	for _, w := range tailKeywords {
+	for _, w := range d.TailKeywords {
 		if p := keywordAtDepth0(masked, from, w); p >= 0 && (best < 0 || p < best) {
 			best = p
 		}
@@ -607,10 +562,10 @@ func earliestTailKeyword(masked string, from int) int {
 
 // tableRef 解析后的表引用 (主表或 JOIN 对端)。
 type tableRef struct {
-	tok       string // 原始 token (可含 `db`.`tbl` 与反引号)
-	name      string // 裸表名 (去反引号/库名前缀, 与 tenantTables 键同口径)
-	compStart int    // 裸表名组件在语句中的起始位置 (含引导反引号)
-	compEnd   int    // 裸表名组件结束位置 (含收尾反引号)
+	tok       string // 原始 token (可含方言引号与库名前缀)
+	name      string // 裸表名 (去引号/库名前缀, 与 tenantTables 键同口径)
+	compStart int    // 裸表名组件在语句中的起始位置 (含引导引号)
+	compEnd   int    // 裸表名组件结束位置 (含收尾引号)
 	alias     string // 别名 ("" 表示无)
 	next      int    // 别名之后的位置
 }
@@ -628,19 +583,19 @@ func isSpaceMasked(c byte) bool {
 	return c == ' ' || c == '\t' || c == '\r' || c == '\n'
 }
 
-// readWordOrQuoted 在 i 处读取一个词 (裸标识符或 `反引号词`), 返回去除反引号的内容与结束位置。
-// 非词首字符返回 ok=false (逗号/括号等结构符号)。
-func readWordOrQuoted(masked string, i int) (word string, next int, ok bool) {
+// readWordOrQuoted 在 i 处读取一个词 (裸标识符, 或方言引号包裹的词), 返回去除引号的
+// 内容与结束位置。非词首字符返回 ok=false (逗号/括号等结构符号)。
+func (d Dialect) readWordOrQuoted(masked string, i int) (word string, next int, ok bool) {
 	if i >= len(masked) {
 		return "", i, false
 	}
-	if masked[i] == '`' {
+	if masked[i] == d.QuoteLeft {
 		j := i + 1
-		for j < len(masked) && masked[j] != '`' {
+		for j < len(masked) && masked[j] != d.QuoteRight {
 			j++
 		}
 		if j >= len(masked) {
-			return "", i, false // 反引号未闭合
+			return "", i, false // 标识符引号未闭合
 		}
 		return masked[i+1 : j], j + 1, true
 	}
@@ -655,8 +610,8 @@ func readWordOrQuoted(masked string, i int) (word string, next int, ok bool) {
 }
 
 // parseTableRef 解析 FROM/JOIN 后的表引用: <token> [AS alias | alias]。
-// token 支持反引号与库名前缀; 别名不被子句关键词误吞; '(' 开头 (派生表/子查询) 报错。
-func parseTableRef(masked string, from int) (tableRef, error) {
+// token 支持方言引号与库名前缀; 别名不被子句关键词误吞; '(' 开头 (派生表/子查询) 报错。
+func (d Dialect) parseTableRef(masked string, from int) (tableRef, error) {
 	i := from
 	for i < len(masked) && isSpaceMasked(masked[i]) {
 		i++
@@ -664,7 +619,7 @@ func parseTableRef(masked string, from int) (tableRef, error) {
 	start := i
 	for i < len(masked) {
 		c := masked[i]
-		if c == '`' || c == '.' || isIdentChar(c) {
+		if c == d.QuoteLeft || c == d.QuoteRight || c == '.' || isIdentChar(c) {
 			i++
 			continue
 		}
@@ -678,7 +633,7 @@ func parseTableRef(masked string, from int) (tableRef, error) {
 	if p := strings.LastIndex(tok, "."); p >= 0 {
 		compStart = start + p + 1
 	}
-	ref := tableRef{tok: tok, name: normalizeTable(tok), compStart: compStart, compEnd: compEnd, next: i}
+	ref := tableRef{tok: tok, name: d.normalizeTable(tok), compStart: compStart, compEnd: compEnd, next: i}
 
 	j := i
 	for j < len(masked) && isSpaceMasked(masked[j]) {
@@ -687,19 +642,19 @@ func parseTableRef(masked string, from int) (tableRef, error) {
 	if j >= len(masked) {
 		return ref, nil
 	}
-	if masked[j] != '`' && !isIdentChar(masked[j]) {
+	if masked[j] != d.QuoteLeft && !isIdentChar(masked[j]) {
 		return ref, nil // 结构符号 (逗号/括号等), 无别名
 	}
-	w, wEnd, ok := readWordOrQuoted(masked, j)
+	w, wEnd, ok := d.readWordOrQuoted(masked, j)
 	if !ok {
-		return tableRef{}, gerror.New("别名反引号未闭合")
+		return tableRef{}, gerror.New("别名引号未闭合")
 	}
 	if strings.EqualFold(w, "AS") {
 		j = wEnd
 		for j < len(masked) && isSpaceMasked(masked[j]) {
 			j++
 		}
-		a, aEnd, aok := readWordOrQuoted(masked, j)
+		a, aEnd, aok := d.readWordOrQuoted(masked, j)
 		if !aok {
 			return tableRef{}, gerror.New("AS 后缺少别名")
 		}
@@ -725,7 +680,7 @@ type joinRef struct {
 // parseFromJoins 解析 FROM 区域 (主表之后) 的顶层 JOIN 序列 (gdb 结构化形态)。
 // 仅接受 <TYPE> JOIN <表引用> [ON (cond) | USING (cols)]; JOIN 目标为子查询由
 // parseTableRef 报错; 其他 token 一律 fail-close。
-func parseFromJoins(masked string, from, regionEnd int) ([]joinRef, error) {
+func (d Dialect) parseFromJoins(masked string, from, regionEnd int) ([]joinRef, error) {
 	var joins []joinRef
 	i := from
 	for {
@@ -735,7 +690,7 @@ func parseFromJoins(masked string, from, regionEnd int) ([]joinRef, error) {
 		if i >= regionEnd || i >= len(masked) {
 			return joins, nil
 		}
-		w, wEnd, ok := readWordOrQuoted(masked, i)
+		w, wEnd, ok := d.readWordOrQuoted(masked, i)
 		if !ok || w == "" {
 			return nil, gerror.New("FROM 子句无法解析 (仅允许 JOIN 序列)")
 		}
@@ -749,7 +704,7 @@ func parseFromJoins(masked string, from, regionEnd int) ([]joinRef, error) {
 			for j < len(masked) && isSpaceMasked(masked[j]) {
 				j++
 			}
-			w2, w2End, ok2 := readWordOrQuoted(masked, j)
+			w2, w2End, ok2 := d.readWordOrQuoted(masked, j)
 			if !ok2 || !strings.EqualFold(w2, "JOIN") {
 				return nil, gerror.New("JOIN 关键词形态无法解析")
 			}
@@ -758,7 +713,7 @@ func parseFromJoins(masked string, from, regionEnd int) ([]joinRef, error) {
 		default:
 			return nil, gerror.New("FROM 子句存在非 JOIN 形态 token (子查询/手写片段)")
 		}
-		ref, err := parseTableRef(masked, i)
+		ref, err := d.parseTableRef(masked, i)
 		if err != nil {
 			return nil, err
 		}
@@ -767,7 +722,7 @@ func parseFromJoins(masked string, from, regionEnd int) ([]joinRef, error) {
 			i++
 		}
 		jr := joinRef{jtype: jt, ref: ref, onClose: -1, usingClose: -1}
-		if w, wEnd, ok := readWordOrQuoted(masked, i); ok {
+		if w, wEnd, ok := d.readWordOrQuoted(masked, i); ok {
 			switch strings.ToUpper(w) {
 			case "ON":
 				i = wEnd
@@ -846,7 +801,7 @@ func commaAtDepth0(masked string, from, end int) bool {
 // (gdb_model_select.go): SELECT COUNT(1) FROM (<inner>) alias —— 外层除包装外
 // 不引用任何表, 隔离条件安全落点唯一 (内层)。命中返回 inner 起止位置;
 // 不匹配返回 false, 交由常规门禁 (其余派生表形态仍 fail-close)。
-func unwrapCountWrapper(masked string) (innerStart, innerEnd int, ok bool) {
+func (d Dialect) unwrapCountWrapper(masked string) (innerStart, innerEnd int, ok bool) {
 	i := 0
 	readKw := func(w string) bool {
 		for i < len(masked) && isSpaceMasked(masked[i]) {
@@ -909,7 +864,7 @@ func unwrapCountWrapper(masked string) (innerStart, innerEnd int, ok bool) {
 		return at
 	}
 	j = skipWsAt(j)
-	if _, wEnd, wok := readWordOrQuoted(masked, j); wok {
+	if _, wEnd, wok := d.readWordOrQuoted(masked, j); wok {
 		j = skipWsAt(wEnd)
 	}
 	if j != len(masked) {
