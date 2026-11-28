@@ -14,8 +14,9 @@
 //
 // 词法层之外、方言档管不到的数据库差异 (部署前提):
 //   - 建表基线 manifest/sql/init.sql 只有 MySQL 版, 其余库需自行转换;
-//   - gf 达梦驱动 DoFilter 会删 SQL 文本里的全部双引号、并把含 INDEX 字样的标识符改写
-//     成 "INDEX" 形态 (上游行为) —— 业务列/索引名不要含 index 字样;
+//   - gf 达梦驱动 DoFilter 会把含 GROUP_CONCAT/INDEX 字样的未加引号标识符改写为保留字
+//     形态 (上游行为) —— 业务列/索引名不要含 index 字样 (旧版驱动还会删除全部双引号,
+//     v2.10.6 起不再删);
 //   - PG 假定 standard_conforming_strings=on (9.1+ 默认); 达梦假定默认兼容模式。
 package ormfill
 
