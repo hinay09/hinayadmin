@@ -2,7 +2,7 @@
 
 通用后台管理系统脚手架, 前后端分离架构。
 
-- 后端: Go 1.26 + GoFrame v2.10 + MySQL (默认; 可切换 PostgreSQL/SQLite/达梦 DM8) + Redis + JWT + Casbin v2
+- 后端: Go 1.26 + GoFrame v2.10 + MySQL (默认; 可切换 PostgreSQL/SQLite/达梦 DM8/SQL Server/Oracle/ClickHouse) + Redis + JWT + Casbin v2
 - 前端: Nuxt 4 + Vue 3 + Element Plus + Pinia + ECharts (TypeScript)
 
 > [!WARNING]
@@ -34,7 +34,7 @@
 - 定时任务管理: gcron 调度 + 网页端配置/一键启停/立即执行 + 执行日志 + 内置日志清理处理器
 - 组织数据权限: 角色 `data_scope` (全部/自定义组织/本部门/本部门及以下/仅本人), 多角色并集, `DataScope().Apply()` 一行接入业务查询
 - Excel 通用导入导出 (`utility/excelx`): 表头加粗/列宽自适应/中文附件名下载; 用户列表导出 + 用户导入(含模板下载/行级错误报告) 示例
-- 审计字段自动填充: 业务表统一带 `create_id`/`update_id` (`internal/logic/ormfill` 按 gdb 接口回调钩住驱动 DoInsert/DoUpdate/DoDelete/DoQuery/DoExec, 方言可插拔: MySQL/PG/SQLite/达梦), INSERT/UPDATE 自动记录操作人, 业务层零感知, `gf gen dao` 免维护
+- 审计字段自动填充: 业务表统一带 `create_id`/`update_id` (`internal/logic/ormfill` 按 gdb 接口回调钩住驱动 DoInsert/DoUpdate/DoDelete/DoQuery/DoExec, 方言可插拔: MySQL/PG/SQLite/达梦/MSSQL/Oracle/ClickHouse), INSERT/UPDATE 自动记录操作人, 业务层零感知, `gf gen dao` 免维护
 - 密码策略 (配置驱动 `sys.password.*`): 复杂度校验(长度/大小写/数字/特殊字符) + 有效期 + 管理员创建/重置/导入后首登强制改密, 前端锁定改密页 + 后端中间件拦截业务 API 直至完成 (账号禁用/删除亦实时失效)
 - 个人中心: 资料修改 + 密码修改 + 头像上传 + 上次登录时间/IP + 安全设置
 - 找回密码 (短信验证码): 登录页"忘记密码"两步弹窗 (账号 → 验证码+新密码), 账号支持用户名/手机号 (与登录同口径), 新密码走一次性 RSA 加密 + 密码策略校验; 验证码 6 位/5 分钟/单次消费, 防爆破(单账号 5 次锁定)与防刷量(60s 间隔/日 10 条), demo 模式拦截 (`logic/auth/forgot.go`); 短信服务阿里云/腾讯云双实现 (`internal/sms`, 全局配置 `sms.*`, 未配置时报"短信服务未配置")
@@ -118,7 +118,7 @@ hinay-admin/
 │   │   │   ├── twofactor                #   TOTP 两步验证 (绑定/解绑/登录校验/防重放)
 │   │   │   ├── notify                   #   SSE 推送枢纽 (按用户订阅/发布)
 │   │   │   ├── gencode                  #   网页版代码生成 (表/列/预览/zip/直写)
-│   │   │   ├── ormfill                  #   审计字段填充 + 租户行级隔离注入 (驱动钩子, 方言: mysql/pgsql/sqlite/dm)
+│   │   │   ├── ormfill                  #   审计字段填充 + 租户行级隔离注入 (驱动钩子, 方言: mysql/pgsql/sqlite/dm/mssql/oracle/clickhouse)
 │   │   │   └── wechat                   #   微信公众号回调 (验签/Echo)
 │   │   ├── dao/                         # 数据访问对象 (gf gen dao 产物结构, 禁止手改)
 │   │   ├── model/                       # 实体 + DO + 业务 DTO
@@ -182,7 +182,7 @@ hinay-admin/
 - Go >= 1.26 (见 `server/go.mod`)
 - Node.js >= 18 (推荐 20)
 - MySQL >= 8.0 (兼容 5.7+)
-- 其他数据库 (可选): PostgreSQL / SQLite / 达梦 DM8 —— 初始化脚本需自行从 `init.sql` 转换, 见下方说明
+- 其他数据库 (可选): PostgreSQL / SQLite / 达梦 DM8 / SQL Server / Oracle / ClickHouse —— 初始化脚本需自行从 `init.sql` 转换, 见下方说明
 - Redis >= 5.0
 
 ### 2. 初始化数据库
@@ -198,8 +198,9 @@ mysql -uroot -p hinay_admin < manifest/sql/init.sql
 
 > [!NOTE]
 > **多数据库支持范围**: 后端经 ormfill 驱动钩子 (审计字段填充 + 租户行级隔离注入) 支持
-> **MySQL / PostgreSQL / SQLite / 达梦 DM8**。切换方式: `server/main.go` 改为空白导入
-> `ormfill/driver/<pgsql|sqlite|dm>` 并同步 `database.default.type`
+> **MySQL / PostgreSQL / SQLite / 达梦 DM8 / SQL Server / Oracle / ClickHouse**。切换方式: `server/main.go` 改为空白导入
+> `ormfill/driver/<pgsql|sqlite|dm|mssql|oracle|clickhouse>` 并同步 `database.default.type`
+> (oracle/clickhouse 的连接驱动由 ormfill/driver 子包代为导入: go-ora / clickhouse-go, 均纯 Go)
 > (配错时启动守卫直接拒绝启动)。但**初始化基线 `init.sql` 仅提供 MySQL 版本** ——
 > 其余数据库需自行转换建表脚本。达梦注意: 业务列/索引名避免含 `index` 字样
 > (gf 达梦驱动会改写该类标识符), 部署前提与各方言限制详见
