@@ -2,7 +2,11 @@
 //
 // 改写器为纯函数, 可测性最好; 本文件固化全部允许形态与 fail-close 形态,
 // 后续任何对 tenantorm.go 词法规则的改动都必须保持本组用例全绿。
-package ormfill
+//
+// 本文件位于外部测试包 (package ormfill_test): MySQL 方言档随驱动子包提供
+// (driver/mysql/dialect.go), 包内测试不能反向导入依赖 ormfill 的子包, 故真实方言
+// 的行为测试统一放外部测试包, 经 export_test.go 的桥接访问未导出能力。
+package ormfill_test
 
 import (
 	"context"
@@ -13,6 +17,7 @@ import (
 	"github.com/gogf/gf/v2/database/gdb"
 
 	"hinay.cn/admin/internal/consts"
+	"hinay.cn/admin/internal/logic/ormfill"
 	"hinay.cn/admin/internal/model"
 	"hinay.cn/admin/utility/tenantx"
 )
@@ -368,23 +373,23 @@ func TestInjectTenantSwitch(t *testing.T) {
 	defer tenantx.SetEnabledForTest(true)
 	disabledCtx := context.WithValue(context.Background(), consts.CtxTenantKey,
 		&model.TenantInfo{Id: 3, Code: "t", Inject: true})
-	if tid, ok := injectTenant(disabledCtx); !ok || tid != consts.TenantPlatformId {
+	if tid, ok := ormfill.InjectTenantForTest(disabledCtx); !ok || tid != consts.TenantPlatformId {
 		t.Fatalf("disabled switch must force platform tenant %d, got tid=%d ok=%v",
 			consts.TenantPlatformId, tid, ok)
 	}
 	// nil ctx 同样强制平台租户 (注入永不失守)
-	if tid, ok := injectTenant(nil); !ok || tid != consts.TenantPlatformId {
+	if tid, ok := ormfill.InjectTenantForTest(nil); !ok || tid != consts.TenantPlatformId {
 		t.Fatalf("disabled switch (nil ctx) must force platform tenant, got tid=%d ok=%v", tid, ok)
 	}
 	tenantx.SetEnabledForTest(true)
 	// Inject=false (平台超管未切换) → 不注入
 	ctx := context.WithValue(context.Background(), consts.CtxTenantKey,
 		&model.TenantInfo{Id: 1, Code: "platform", Inject: false})
-	if _, ok := injectTenant(ctx); ok {
+	if _, ok := ormfill.InjectTenantForTest(ctx); ok {
 		t.Fatalf("platform admin (un-switched) must not be injected")
 	}
 	// 无租户 ctx (job 未构造) → 不注入 (后续白名单写 fail-close 兜底)
-	if _, ok := injectTenant(context.Background()); ok {
+	if _, ok := ormfill.InjectTenantForTest(context.Background()); ok {
 		t.Fatalf("no-tenant ctx must not be injected")
 	}
 }

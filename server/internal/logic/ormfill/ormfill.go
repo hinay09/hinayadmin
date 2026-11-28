@@ -3,8 +3,10 @@
 //
 // 实现方式: 参照 GoFrame "接口回调" 机制 (goframe.org/docs/core/gdb-interface-callback),
 // 用钩子驱动覆盖注册目标数据库驱动, 并重写 DoInsert / DoUpdate / DoDelete / DoQuery /
-// DoExec (driver.go)。本包不 import 任何 contrib 驱动: 具体驱动由 ormfill/driver/<方言>
-// 子包经 Wrap 提供, 应用在 main.go 按需空白导入 (GoFrame 约定), 词法规则取自 Dialect 方言档 (dialect.go)。
+// DoExec (driver.go)。本包不 import 任何 contrib 驱动: 具体驱动与方言档 (Dialect) 都由
+// ormfill/driver/<方言> 子包自带 (driver/<方言>/dialect.go), 注册时经 Wrap(typ, 方言档,
+// 构造器) 交给本包, 应用在 main.go 按需空白导入 (GoFrame 约定)。新增数据库 = 新增一个
+// 驱动子包 (方言档 + Wrap 注册) + 配套全形态用例, 本包零改动。
 // 换数据库 = 改驱动子包导入 + 同步 database.*.type; 未装钩子的类型会被 Guard 拒绝启动
 // (静默失效比启动失败危险得多)。由于不触碰 internal/dao 下的任何文件,
 // `gf gen dao` 重新生成后无需恢复。

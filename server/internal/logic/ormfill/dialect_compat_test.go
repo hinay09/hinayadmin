@@ -1,28 +1,30 @@
-// dialect_compat_test.go —— MySQL 方言默认入口 (仅测试使用)。
+// dialect_compat_test.go —— tenantorm_test.go 固化用例的入口适配。
 //
-// 方言相关函数已改为 Dialect 的方法 (dialect.go); 这里提供 MySQL 方言的包级同名入口,
-// 使 tenantorm_test.go 固化的全形态用例保持原样 —— 该文件是 MySQL 行为的回归基线,
-// 任何重构都不应改动它的用例与期望值。
-package ormfill
+// 该文件是 MySQL 行为的回归基线, 任何重构都不应改动它的用例与期望值 (见 tenantorm_test.go);
+// 这里把历史上的包级同名入口接到真实方言档 (driver/mysql/dialect.go, 经 export_test.go
+// 的导出桥接调用未导出词法层)。随驱动子包迁移方言档后, 本文件位于外部测试包。
+package ormfill_test
 
 import (
 	"context"
 
 	"github.com/gogf/gf/v2/database/gdb"
+
+	ormmysql "hinay.cn/admin/internal/logic/ormfill/driver/mysql"
 )
 
 func tenantInjectSelect(sql string, args []any, tid uint64) (string, []any, bool, error) {
-	return MySQL.injectSelect(sql, args, tid)
+	return ormmysql.Dialect.InjectSelectForTest(sql, args, tid)
 }
 
 func tenantCondUpdate(ctx context.Context, table, condition string, args []any) (string, []any, error) {
-	return MySQL.condUpdate(ctx, table, condition, args)
+	return ormmysql.Dialect.CondUpdateForTest(ctx, table, condition, args)
 }
 
 func tenantFillInsert(ctx context.Context, table string, list gdb.List) {
-	MySQL.fillInsert(ctx, table, list)
+	ormmysql.Dialect.FillInsertForTest(ctx, table, list)
 }
 
 func maskLiterals(s string) (string, error) {
-	return MySQL.maskLiterals(s)
+	return ormmysql.Dialect.MaskLiteralsForTest(s)
 }

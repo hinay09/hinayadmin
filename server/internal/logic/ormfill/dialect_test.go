@@ -1,13 +1,16 @@
-// dialect_test.go —— 方言档与方言可插拔性测试。
+// dialect_test.go —— 方言档与方言可插拔性测试 (外部测试包)。
 //
 // 真实方言 (MySQL/PostgreSQL/SQLite/DM) 与两份"仅测试用"的引号方言 (双引号、方括号)
 // 一起进金丝雀矩阵: 同一批 SQL 形态在各方言下各跑一遍, 期望输出由 MySQL 基线逐字符
 // 换算引号得到, 结构必须完全一致 —— 用意是钉死"词法层不再内建任何具体数据库的引号
 // 假设": 改写路径里只要残留一处写死的反引号, 这组用例立刻失败。
 //
-// 两份测试方言不登记进 dialects, 只用于验证引号可插拔本身; 各真实方言额外的转义/前缀/
+// 真实方言档随驱动子包提供 (ormfill/driver/<方言>/dialect.go), 外部测试包可以直接
+// 导入它们 —— 包内测试文件做不到 (import-cycle-in-test 限制), 这是本文件挂在
+// ormfill_test 而非 ormfill 的原因; 未导出词法层经 export_test.go 桥接访问。
+// 两份测试方言不注册为驱动, 只用于验证引号可插拔本身; 各真实方言额外的转义/前缀/
 // 元数据差异由 TestDialectAdversarial 单独覆盖。
-package ormfill
+package ormfill_test
 
 import (
 	"reflect"
@@ -15,26 +18,41 @@ import (
 	"testing"
 
 	"github.com/gogf/gf/v2/database/gdb"
+
+	"hinay.cn/admin/internal/logic/ormfill"
+
+	ormdm "hinay.cn/admin/internal/logic/ormfill/driver/dm"
+	ormmysql "hinay.cn/admin/internal/logic/ormfill/driver/mysql"
+	ormpgsql "hinay.cn/admin/internal/logic/ormfill/driver/pgsql"
+	ormsqlite "hinay.cn/admin/internal/logic/ormfill/driver/sqlite"
+)
+
+// 真实方言档 (随驱动子包提供) 的测试别名。
+var (
+	MySQL      = ormmysql.Dialect
+	PostgreSQL = ormpgsql.Dialect
+	SQLite     = ormsqlite.Dialect
+	DM         = ormdm.Dialect
 )
 
 var (
-	testDoubleQuote = Dialect{
+	testDoubleQuote = ormfill.Dialect{
 		Name: "test-double-quote", QuoteLeft: '"', QuoteRight: '"',
 		StringQuotes: "'", BackslashEscape: false,
 		MetadataKeywords: []string{"SHOW", "SET"},
 		TailKeywords:     MySQL.TailKeywords,
 	}
-	testBracket = Dialect{
+	testBracket = ormfill.Dialect{
 		Name: "test-bracket", QuoteLeft: '[', QuoteRight: ']',
 		StringQuotes: "'", BackslashEscape: false,
 		MetadataKeywords: []string{"SHOW", "SET"},
 		TailKeywords:     MySQL.TailKeywords,
 	}
-	testDialects = []Dialect{MySQL, PostgreSQL, SQLite, DM, testDoubleQuote, testBracket}
+	testDialects = []ormfill.Dialect{MySQL, PostgreSQL, SQLite, DM, testDoubleQuote, testBracket}
 )
 
 // translateQuotes 把 MySQL 形态 SQL 里的反引号成对换算为目标方言的标识符引号。
-func translateQuotes(sql string, d Dialect) string {
+func translateQuotes(sql string, d ormfill.Dialect) string {
 	var b strings.Builder
 	b.Grow(len(sql))
 	open := true
@@ -57,28 +75,28 @@ func TestNormalizeTableAcrossDialects(t *testing.T) {
 	for _, d := range testDialects {
 		forms := map[string]string{
 			"裸表名":      "sys_user",
-			"带引号":      d.quoteWord("sys_user"),
-			"库名前缀":     d.quoteWord("db") + "." + d.quoteWord("sys_user"),
-			"库名前缀+裸别名": d.quoteWord("db") + "." + d.quoteWord("sys_user") + " u",
-			"带AS别名":    d.quoteWord("sys_user") + " AS u",
-			"带裸别名":     d.quoteWord("sys_user") + " u",
+			"带引号":      d.QuoteWordForTest("sys_user"),
+			"库名前缀":     d.QuoteWordForTest("db") + "." + d.QuoteWordForTest("sys_user"),
+			"库名前缀+裸别名": d.QuoteWordForTest("db") + "." + d.QuoteWordForTest("sys_user") + " u",
+			"带AS别名":    d.QuoteWordForTest("sys_user") + " AS u",
+			"带裸别名":     d.QuoteWordForTest("sys_user") + " u",
 		}
 		for name, in := range forms {
-			if got := d.normalizeTable(in); got != "sys_user" {
+			if got := d.NormalizeTableForTest(in); got != "sys_user" {
 				t.Fatalf("[%s] %s: normalizeTable(%q) = %q, want sys_user", d.Name, name, in, got)
 			}
 		}
 		// 还原出的裸表名必须能命中两个白名单 (驱动层收到的是带引号形态)。
 		// 裸别名形态曾是本包缺口 (Model("tbl alias") 的 UPDATE/DELETE 拿不到租户条件), 已修复。
 		for _, in := range []string{
-			d.quoteWord("db") + "." + d.quoteWord("sys_user"),
-			d.quoteWord("sys_user") + " AS u",
-			d.quoteWord("sys_user") + " u",
+			d.QuoteWordForTest("db") + "." + d.QuoteWordForTest("sys_user"),
+			d.QuoteWordForTest("sys_user") + " AS u",
+			d.QuoteWordForTest("sys_user") + " u",
 		} {
-			if _, ok := fillTables[d.normalizeTable(in)]; !ok {
+			if _, ok := ormfill.FillTablesForTest[d.NormalizeTableForTest(in)]; !ok {
 				t.Fatalf("[%s] 表名 %q 未命中 fillTables", d.Name, in)
 			}
-			if _, ok := tenantTables[d.normalizeTable(in)]; !ok {
+			if _, ok := ormfill.TenantTablesForTest[d.NormalizeTableForTest(in)]; !ok {
 				t.Fatalf("[%s] 表名 %q 未命中 tenantTables", d.Name, in)
 			}
 		}
@@ -176,7 +194,7 @@ func TestDialectCanarySelect(t *testing.T) {
 		d := d
 		t.Run(d.Name, func(t *testing.T) {
 			for _, c := range cases {
-				got, gotArgs, changed, err := d.injectSelect(translateQuotes(c.sql, d), c.args, c.tid)
+				got, gotArgs, changed, err := d.InjectSelectForTest(translateQuotes(c.sql, d), c.args, c.tid)
 				if err != nil {
 					t.Fatalf("%s: unexpected error: %v", c.name, err)
 				}
@@ -226,7 +244,7 @@ func TestDialectCanaryFailClose(t *testing.T) {
 	}
 	for _, d := range testDialects {
 		for _, sql := range cases {
-			if _, _, _, err := d.injectSelect(translateQuotes(sql, d), nil, 3); err == nil {
+			if _, _, _, err := d.InjectSelectForTest(translateQuotes(sql, d), nil, 3); err == nil {
 				t.Fatalf("[%s] expected fail-close, got pass: %s", d.Name, sql)
 			}
 		}
@@ -245,7 +263,7 @@ func TestDialectCanaryPassThrough(t *testing.T) {
 	for _, d := range testDialects {
 		for _, sql := range cases {
 			in := translateQuotes(sql, d)
-			if got, _, changed, err := d.injectSelect(in, nil, 3); err != nil || changed || got != in {
+			if got, _, changed, err := d.InjectSelectForTest(in, nil, 3); err != nil || changed || got != in {
 				t.Fatalf("[%s] expected pass-through: %q → %q changed=%v err=%v", d.Name, in, got, changed, err)
 			}
 		}
@@ -257,26 +275,26 @@ func TestDialectCanaryWriteHooks(t *testing.T) {
 	ctx := tenantCtx(7)
 	for _, d := range testDialects {
 		// 到达驱动层的表名是带引号 (可带库名) 形态
-		cond, args, err := d.condUpdate(ctx, d.quoteWord("db")+"."+d.quoteWord("sys_user"), " WHERE ("+d.quoteWord("id")+"=?)", []any{5})
+		cond, args, err := d.CondUpdateForTest(ctx, d.QuoteWordForTest("db")+"."+d.QuoteWordForTest("sys_user"), " WHERE ("+d.QuoteWordForTest("id")+"=?)", []any{5})
 		if err != nil {
 			t.Fatalf("[%s] unexpected error: %v", d.Name, err)
 		}
-		want := " WHERE (" + d.quoteWord("id") + "=?) AND " + d.quoteWord("tenant_id") + " = ?"
+		want := " WHERE (" + d.QuoteWordForTest("id") + "=?) AND " + d.QuoteWordForTest("tenant_id") + " = ?"
 		if cond != want || !reflect.DeepEqual(args, []any{5, uint64(7)}) {
 			t.Fatalf("[%s] cond=%q args=%v, want %q [5 7]", d.Name, cond, args, want)
 		}
 		// 裸别名形态 (Model("tbl alias")) 同样命中白名单 (曾为缺口, 已修复)
-		cond, args, err = d.condUpdate(ctx, d.quoteWord("sys_user")+" u", " WHERE ("+d.quoteWord("id")+"=?)", []any{5})
+		cond, args, err = d.CondUpdateForTest(ctx, d.QuoteWordForTest("sys_user")+" u", " WHERE ("+d.QuoteWordForTest("id")+"=?)", []any{5})
 		if err != nil || cond != want || !reflect.DeepEqual(args, []any{5, uint64(7)}) {
 			t.Fatalf("[%s] bare-alias cond=%q args=%v err=%v, want %q [5 7]", d.Name, cond, args, err, want)
 		}
 		list := gdb.List{{"name": "a", "tenant_id": uint64(1)}, {"name": "b"}}
-		d.fillInsert(ctx, d.quoteWord("db")+"."+d.quoteWord("sys_user")+" AS u", list)
+		d.FillInsertForTest(ctx, d.QuoteWordForTest("db")+"."+d.QuoteWordForTest("sys_user")+" AS u", list)
 		if list[0]["tenant_id"] != uint64(7) || list[1]["tenant_id"] != uint64(7) {
 			t.Fatalf("[%s] tenant_id should be overwritten from ctx: %+v", d.Name, list)
 		}
 		list2 := gdb.List{{"name": "x"}}
-		d.fillInsert(ctx, d.quoteWord("sys_user")+" u", list2)
+		d.FillInsertForTest(ctx, d.QuoteWordForTest("sys_user")+" u", list2)
 		if list2[0]["tenant_id"] != uint64(7) {
 			t.Fatalf("[%s] bare-alias tenant_id should be overwritten from ctx: %+v", d.Name, list2)
 		}
@@ -287,23 +305,23 @@ func TestDialectCanaryWriteHooks(t *testing.T) {
 func TestDialectLiteralRules(t *testing.T) {
 	in := `a='x' b="y" c='p''q'`
 	// MySQL: 双引号也是字符串定界符
-	if got, err := MySQL.maskLiterals(in); err != nil || got != `a=' ' b=" " c='    '` {
+	if got, err := MySQL.MaskLiteralsForTest(in); err != nil || got != `a=' ' b=" " c='    '` {
 		t.Fatalf("MySQL maskLiterals(%q) = %q, %v", in, got, err)
 	}
 	// 双引号标识符方言: 双引号内容必须保持可见 (供白名单表名扫描)
 	in2 := `SELECT "id" FROM "sys_user" WHERE "name"='x'`
-	if got, err := testDoubleQuote.maskLiterals(in2); err != nil || got != `SELECT "id" FROM "sys_user" WHERE "name"=' '` {
+	if got, err := testDoubleQuote.MaskLiteralsForTest(in2); err != nil || got != `SELECT "id" FROM "sys_user" WHERE "name"=' '` {
 		t.Fatalf("double-quote maskLiterals(%q) = %q, %v", in2, got, err)
 	}
-	if got, err := MySQL.maskLiterals(in2); err != nil || got != `SELECT "  " FROM "        " WHERE "    "=' '` {
+	if got, err := MySQL.MaskLiteralsForTest(in2); err != nil || got != `SELECT "  " FROM "        " WHERE "    "=' '` {
 		t.Fatalf("MySQL maskLiterals(%q) = %q, %v", in2, got, err)
 	}
 	// 反斜杠转义: MySQL 方言内 \' 不闭合字面量; 无转义方言下字面量在 ' 处闭合, 其后失衡 → 拒绝
 	esc := `WHERE a='e\'f' AND id=?`
-	if got, err := MySQL.maskLiterals(esc); err != nil || got != `WHERE a='    ' AND id=?` {
+	if got, err := MySQL.MaskLiteralsForTest(esc); err != nil || got != `WHERE a='    ' AND id=?` {
 		t.Fatalf("MySQL maskLiterals(%q) = %q, %v", esc, got, err)
 	}
-	if _, err := testDoubleQuote.maskLiterals(esc); err == nil {
+	if _, err := testDoubleQuote.MaskLiteralsForTest(esc); err == nil {
 		t.Fatalf("no-backslash dialect should reject unbalanced literals: %q", esc)
 	}
 }
@@ -316,20 +334,20 @@ func TestDialectLiteralRules(t *testing.T) {
 // 表引用并注入 —— 这正是"绑死 MySQL"时换库即静默失效的那个缺口。
 func TestDoubleQuotedIdentifiersNoLongerInvisible(t *testing.T) {
 	sql := `SELECT "id" FROM "sys_user" WHERE "name"=?`
-	if got, _, changed, err := MySQL.injectSelect(sql, []any{"x"}, 3); err != nil || changed || got != sql {
+	if got, _, changed, err := MySQL.InjectSelectForTest(sql, []any{"x"}, 3); err != nil || changed || got != sql {
 		t.Fatalf("MySQL baseline changed: %q changed=%v err=%v", got, changed, err)
 	}
-	got, args, changed, err := testDoubleQuote.injectSelect(sql, []any{"x"}, 3)
+	got, args, changed, err := testDoubleQuote.InjectSelectForTest(sql, []any{"x"}, 3)
 	want := `/*tenant:3*/ SELECT "id" FROM "sys_user" WHERE ( "name"=?) AND "tenant_id"=?`
 	if err != nil || !changed || got != want || !reflect.DeepEqual(args, []any{"x", uint64(3)}) {
 		t.Fatalf("got %q args=%v changed=%v err=%v, want %q", got, args, changed, err, want)
 	}
 	// 写路径同理: 表名还原后必须命中白名单
 	ctx := tenantCtx(3)
-	if cond, _, _ := MySQL.condUpdate(ctx, `"sys_user"`, " WHERE id=?", []any{1}); cond != " WHERE id=?" {
+	if cond, _, _ := MySQL.CondUpdateForTest(ctx, `"sys_user"`, " WHERE id=?", []any{1}); cond != " WHERE id=?" {
 		t.Fatalf("MySQL baseline changed: %q", cond)
 	}
-	cond, args, err := testDoubleQuote.condUpdate(ctx, `"sys_user"`, " WHERE id=?", []any{1})
+	cond, args, err := testDoubleQuote.CondUpdateForTest(ctx, `"sys_user"`, " WHERE id=?", []any{1})
 	if err != nil || cond != ` WHERE id=? AND "tenant_id" = ?` || !reflect.DeepEqual(args, []any{1, uint64(3)}) {
 		t.Fatalf("cond=%q args=%v err=%v", cond, args, err)
 	}
@@ -342,7 +360,7 @@ func TestDialectAdversarial(t *testing.T) {
 	tid := uint64(3)
 	// ---- PG: E'' 前缀串按反斜杠转义配对, 内容遮蔽 ----
 	sql := `SELECT "id" FROM "sys_user" WHERE "name"=E'a\'b' AND "status"=?`
-	got, args, changed, err := PostgreSQL.injectSelect(sql, []any{1}, tid)
+	got, args, changed, err := PostgreSQL.InjectSelectForTest(sql, []any{1}, tid)
 	want := `/*tenant:3*/ SELECT "id" FROM "sys_user" WHERE ( "name"=E'a\'b' AND "status"=?) AND "tenant_id"=?`
 	if err != nil || !changed || got != want || !reflect.DeepEqual(args, []any{1, tid}) {
 		t.Fatalf("pg E-string: got %q args=%v changed=%v err=%v\nwant %q", got, args, changed, err, want)
@@ -350,70 +368,70 @@ func TestDialectAdversarial(t *testing.T) {
 	// E 串里的转义引号不得被当作闭合 (否则其后的真实代码会被遮掉 → fail-open):
 	// 正确配对下 E'a\'b' 在 b 后的引号处闭合, 其后的普通串与列引用保持可见。
 	sql = `SELECT "id" FROM "sys_config" WHERE "name"=E'a\'b' AND "note"='c' AND "status"=?`
-	got, args, changed, err = PostgreSQL.injectSelect(sql, []any{1}, tid)
+	got, args, changed, err = PostgreSQL.InjectSelectForTest(sql, []any{1}, tid)
 	want = `/*tenant:3*/ SELECT "id" FROM "sys_config" WHERE ( "name"=E'a\'b' AND "note"='c' AND "status"=?) AND "tenant_id"=?`
 	if err != nil || !changed || got != want || !reflect.DeepEqual(args, []any{1, tid}) {
 		t.Fatalf("pg E-string pairing: got %q args=%v changed=%v err=%v\nwant %q", got, args, changed, err, want)
 	}
 	// 对照: 转义引号确实"吞掉"其后内容直到下一个未转义引号 —— E'a\' AND …='b'
 	// 在 PG 真实语义下末尾引号无配对 (非法语句), 遮蔽器按未闭合拒绝, 与其一致。
-	if _, _, _, err := PostgreSQL.injectSelect(`SELECT "id" FROM "sys_config" WHERE "name"=E'a\' AND "note"='b'`, nil, tid); err == nil || !strings.Contains(err.Error(), "未闭合") {
+	if _, _, _, err := PostgreSQL.InjectSelectForTest(`SELECT "id" FROM "sys_config" WHERE "name"=E'a\' AND "note"='b'`, nil, tid); err == nil || !strings.Contains(err.Error(), "未闭合") {
 		t.Fatalf("pg invalid E-string must be refused as unterminated, got %v", err)
 	}
 	// ---- PG: 普通串内反斜杠 (服务器设置二义) → 拒绝 ----
-	if _, _, _, err := PostgreSQL.injectSelect(`SELECT "id" FROM "sys_user" WHERE "name"='a\b'`, nil, tid); err == nil || !strings.Contains(err.Error(), "反斜杠") {
+	if _, _, _, err := PostgreSQL.InjectSelectForTest(`SELECT "id" FROM "sys_user" WHERE "name"='a\b'`, nil, tid); err == nil || !strings.Contains(err.Error(), "反斜杠") {
 		t.Fatalf("pg plain backslash must be refused, got %v", err)
 	}
 	// ---- PG: 美元引号 / 字符串外 $ → 拒绝; 字面量内的 $ 不受影响 ----
-	if _, _, _, err := PostgreSQL.injectSelect(`SELECT "id" FROM "sys_user" WHERE "note"=$$a'x'y$$`, nil, tid); err == nil || !strings.Contains(err.Error(), "$") {
+	if _, _, _, err := PostgreSQL.InjectSelectForTest(`SELECT "id" FROM "sys_user" WHERE "note"=$$a'x'y$$`, nil, tid); err == nil || !strings.Contains(err.Error(), "$") {
 		t.Fatalf("pg dollar-quote must be refused, got %v", err)
 	}
-	if _, _, _, err := PostgreSQL.injectSelect(`SELECT "id" FROM "sys_user" WHERE "note"='cost $5' AND "status"=?`, []any{1}, tid); err != nil {
+	if _, _, _, err := PostgreSQL.InjectSelectForTest(`SELECT "id" FROM "sys_user" WHERE "note"='cost $5' AND "status"=?`, []any{1}, tid); err != nil {
 		t.Fatalf("pg dollar inside literal must pass: %v", err)
 	}
 	// ---- PG: 驱动内部表结构查询 (pg_attribute/::regclass, 表名在字面量里) 放行 ----
 	pgMeta := `SELECT a.attname AS field FROM pg_attribute a LEFT JOIN pg_class c ON a.attrelid = c.oid WHERE c.oid = 'sys_user'::regclass AND a.attnum > 0 ORDER BY a.attnum`
-	if got, _, changed, err := PostgreSQL.injectSelect(pgMeta, nil, tid); err != nil || changed || got != pgMeta {
+	if got, _, changed, err := PostgreSQL.InjectSelectForTest(pgMeta, nil, tid); err != nil || changed || got != pgMeta {
 		t.Fatalf("pg internal metadata must pass through: changed=%v err=%v", changed, err)
 	}
 	// ---- DM: 未证实的前缀串 → 拒绝; N'' 按普通串配对 ----
 	for _, p := range []string{"q'[x]'", "Q'{y}'", "E'z'"} {
 		sql := `SELECT "id" FROM "sys_user" WHERE "name"=` + p + ` AND "status"=?`
-		if _, _, _, err := DM.injectSelect(sql, []any{1}, tid); err == nil || !strings.Contains(err.Error(), "前缀") {
+		if _, _, _, err := DM.InjectSelectForTest(sql, []any{1}, tid); err == nil || !strings.Contains(err.Error(), "前缀") {
 			t.Fatalf("dm prefix %s must be refused, got %v", p, err)
 		}
 	}
-	got, _, changed, err = DM.injectSelect(`SELECT "id" FROM "sys_user" WHERE "name"=N'it''s'`, nil, tid)
+	got, _, changed, err = DM.InjectSelectForTest(`SELECT "id" FROM "sys_user" WHERE "name"=N'it''s'`, nil, tid)
 	want = `/*tenant:3*/ SELECT "id" FROM "sys_user" WHERE ( "name"=N'it''s') AND "tenant_id"=?`
 	if err != nil || !changed || got != want {
 		t.Fatalf("dm N-string: got %q changed=%v err=%v\nwant %q", got, changed, err, want)
 	}
 	// ---- DM: 普通串内反斜杠 (兼容模式语义未证实) → 拒绝 ----
-	if _, _, _, err := DM.injectSelect(`SELECT "id" FROM "sys_user" WHERE "name"='a\b'`, nil, tid); err == nil || !strings.Contains(err.Error(), "反斜杠") {
+	if _, _, _, err := DM.InjectSelectForTest(`SELECT "id" FROM "sys_user" WHERE "name"='a\b'`, nil, tid); err == nil || !strings.Contains(err.Error(), "反斜杠") {
 		t.Fatalf("dm plain backslash must be refused, got %v", err)
 	}
 	// ---- DM: 驱动内部表结构查询 (ALL_TAB_COLUMNS, 表名在字面量里) 放行 ----
 	dmMeta := `SELECT c.COLUMN_NAME, c.DATA_TYPE FROM ALL_TAB_COLUMNS c LEFT JOIN ALL_COL_COMMENTS cc ON c.COLUMN_NAME = cc.COLUMN_NAME WHERE c.TABLE_NAME = 'SYS_POST' AND c.OWNER = 'SYSDBA'`
-	if got, _, changed, err := DM.injectSelect(dmMeta, nil, tid); err != nil || changed || got != dmMeta {
+	if got, _, changed, err := DM.InjectSelectForTest(dmMeta, nil, tid); err != nil || changed || got != dmMeta {
 		t.Fatalf("dm internal metadata must pass through: changed=%v err=%v", changed, err)
 	}
 	// ---- SQLite: 驱动表结构查询 PRAGMA TABLE_INFO(表名可见) 必须放行 ----
 	// (不放行的话, 租户语境下每张表的首次 Model 查询都会被拒 —— 本用例就是那个回归闸门)
 	prag := "PRAGMA TABLE_INFO(`sys_user`)"
-	if got, _, changed, err := SQLite.injectSelect(prag, nil, tid); err != nil || changed || got != prag {
+	if got, _, changed, err := SQLite.InjectSelectForTest(prag, nil, tid); err != nil || changed || got != prag {
 		t.Fatalf("sqlite PRAGMA must pass through: changed=%v err=%v", changed, err)
 	}
 	// ---- SQLite: 双引号按标识符处理 (内容可见) → "…" 里出现隔离表名走向拒绝, 不遮蔽 ----
 	dq := "SELECT * FROM `sys_config` WHERE `note`=\"sys_user\""
-	if _, _, _, err := SQLite.injectSelect(dq, nil, tid); err == nil || !strings.Contains(err.Error(), "子查询/字段区/ON 条件") {
+	if _, _, _, err := SQLite.InjectSelectForTest(dq, nil, tid); err == nil || !strings.Contains(err.Error(), "子查询/字段区/ON 条件") {
 		t.Fatalf("sqlite double-quoted content must stay visible (refuse), got %v", err)
 	}
 	// MySQL 对照: 双引号是字符串 → 遮蔽后正常注入 (基线语义)
-	if _, _, changed, err := MySQL.injectSelect("SELECT * FROM `sys_config` WHERE `note`=\"sys_user\"", nil, tid); err != nil || !changed {
+	if _, _, changed, err := MySQL.InjectSelectForTest("SELECT * FROM `sys_config` WHERE `note`=\"sys_user\"", nil, tid); err != nil || !changed {
 		t.Fatalf("mysql double-quote is a string literal (inject), changed=%v err=%v", changed, err)
 	}
 	// ---- MySQL 对照: E/q 前缀在 MySQL 语义里就是普通字符串 (转义全局开启), 不拒绝 ----
-	if _, _, changed, err := MySQL.injectSelect("SELECT * FROM `sys_config` WHERE `note`=E'ab' AND `k`=?", []any{1}, tid); err != nil || !changed {
+	if _, _, changed, err := MySQL.InjectSelectForTest("SELECT * FROM `sys_config` WHERE `note`=E'ab' AND `k`=?", []any{1}, tid); err != nil || !changed {
 		t.Fatalf("mysql E-prefix is a plain string, changed=%v err=%v", changed, err)
 	}
 }

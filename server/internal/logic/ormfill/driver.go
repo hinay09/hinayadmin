@@ -1,9 +1,10 @@
 // driver.go —— 驱动钩子层: 把审计填充与租户注入挂到具体数据库驱动上。
 //
 // 组装方式 (gdb "接口回调" 机制, goframe.org/docs/core/gdb-interface-callback):
-//   - 具体驱动由 ormfill/driver/<方言> 子包通过 Wrap(typ, 构造器) 提供, 应用按需空白导入;
-//     gdb.Register 为覆盖式注册 —— 本包 import 了 contrib 驱动, 其 init 先于子包执行,
-//     因此子包里的注册必然后到后赢, 且 logic 包的 init 在任何数据库实例创建之前运行。
+//   - 具体驱动由 ormfill/driver/<方言> 子包通过 Wrap(typ, 方言档, 构造器) 提供, 应用按需
+//     空白导入; gdb.Register 为覆盖式注册 —— 本包 import 了 contrib 驱动, 其 init 先于
+//     子包执行, 因此子包里的注册必然后到后赢, 且 logic 包的 init 在任何数据库实例创建
+//     之前运行。方言档随驱动子包自带 (driver/<方言>/dialect.go), 新增数据库时主包零改动。
 //   - Driver.New 以同一个 *gdb.Core 构造底层驱动: Core 的所有方法都经 c.db 分发,
 //     而新 DB 正是被分发的目标, 所以五个收口方法 (DoInsert/DoUpdate/DoDelete/DoQuery/
 //     DoExec) 对 Model/裸查询/事务全链路生效。
@@ -29,11 +30,14 @@ var wrapped = map[string]struct{}{}
 
 // Wrap 用钩子驱动覆盖注册名为 typ 的数据库驱动: 之后按该类型创建的 DB 实例都会经过
 // 审计填充与租户注入。base 返回底层驱动的零值实例 (由 ormfill/driver 子包提供)。
-// typ 没有对应方言档时 panic —— 导入了不支持的驱动子包属编码错误, 应在启动时暴露。
-func Wrap(typ string, base func() gdb.Driver) {
-	d, ok := dialects[typ]
-	if !ok {
-		panic(gerror.Newf("ormfill: 数据库类型 %q 没有方言档, 无法装钩子 (见 dialect.go)", typ))
+// d 是随子包自带的方言档 (driver/<方言>/dialect.go), 档位无效或 Name 与 typ 不一致
+// 均 panic —— 导入了配置错误的驱动子包属编码错误, 应在启动时暴露。
+func Wrap(typ string, d Dialect, base func() gdb.Driver) {
+	if err := d.validate(); err != nil {
+		panic(gerror.Newf("ormfill: 驱动类型 %q 的方言档校验失败: %v", typ, err))
+	}
+	if d.Name != typ {
+		panic(gerror.Newf("ormfill: 方言档 Name %q 与驱动类型 %q 不一致, 请检查 driver/%s/dialect.go", d.Name, typ, typ))
 	}
 	if err := gdb.Register(typ, &Driver{dialect: d, base: base}); err != nil {
 		panic(err)
@@ -180,7 +184,7 @@ func Guard(ctx context.Context) error {
 		if _, hooked := wrapped[typ]; !hooked {
 			return gerror.Newf(
 				"ormfill 守卫: 数据库类型 %q 未装钩子 (审计字段填充与租户行级隔离会静默失效), 已拒绝启动 —— "+
-					"请导入对应的 ormfill/driver 子包; 该数据库尚无方言档时需先实现 (见 dialect.go)",
+					"请导入对应的 ormfill/driver 子包; 该数据库尚无钩子时需先新增驱动子包 (方言档 + Wrap 注册) 并配套全形态用例",
 				typ,
 			)
 		}

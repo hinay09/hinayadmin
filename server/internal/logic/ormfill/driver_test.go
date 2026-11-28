@@ -4,6 +4,8 @@
 // 钩子层转交进来的语句/参数。假 DB 嵌入的 gdb.DB 恒为 nil —— 钩子层若越界调用其他方法会
 // 直接 panic, 顺带钉死"只重写五个收口方法, 其余能力全部由底层驱动提供"。
 // 写路径的端到端 (真实驱动 + 真实数据库) 见 ormfill/driver/mysql 的连库测试。
+// 真实方言档的行为测试在外部测试包 (tenantorm_test.go / dialect_test.go) —— 包内测试
+// 不能反向导入驱动子包, 这里统一用合成方言档 (仅验证组装与守卫机制, 与具体方言无关)。
 package ormfill
 
 import (
@@ -20,7 +22,33 @@ import (
 
 	"hinay.cn/admin/internal/consts"
 	"hinay.cn/admin/internal/model"
+	"hinay.cn/admin/utility/tenantx"
 )
+
+// testDialect 组装/守卫测试用的合成方言档: 内容只求通过 Wrap 校验且 Name 与驱动类型
+// 一致 (真实方言档随 ormfill/driver/<方言> 子包提供)。
+var testDialect = Dialect{
+	Name:             "mysql",
+	QuoteLeft:        '`',
+	QuoteRight:       '`',
+	StringQuotes:     "'",
+	MetadataKeywords: []string{"SHOW"},
+	TailKeywords:     TailKeywords(),
+}
+
+// tenantCtx 构造带注入租户的测试 ctx (绕过 contextx 避免引入 casbinx 依赖链;
+// 外部测试包里有同名独立副本, 两个测试包互不依赖)。
+func tenantCtx(tid uint64) context.Context {
+	tenantx.SetEnabledForTest(true)
+	return context.WithValue(context.Background(), consts.CtxTenantKey,
+		&model.TenantInfo{Id: tid, Code: "t", Name: "t", Inject: true})
+}
+
+// plainCtx 无租户上下文。
+func plainCtx() context.Context {
+	tenantx.SetEnabledForTest(true)
+	return context.Background()
+}
 
 type (
 	fakeInsert struct {
@@ -61,7 +89,7 @@ func (f *fakeDB) GetConfig() *gdb.ConfigNode { return f.node }
 func (f *fakeDB) GetGroup() string           { return "" } // gdb.New 的节点不属于任何分组
 func (f *fakeDB) GetSchema() string          { return f.node.Name }
 func (f *fakeDB) GetChars() (string, string) {
-	return string(MySQL.QuoteLeft), string(MySQL.QuoteRight)
+	return string(testDialect.QuoteLeft), string(testDialect.QuoteRight)
 }
 
 func (f *fakeDB) ConvertValueForField(_ context.Context, _ string, fieldValue any) (any, error) {
@@ -110,7 +138,7 @@ func (d fakeDriver) New(core *gdb.Core, node *gdb.ConfigNode) (gdb.DB, error) {
 // 全部先过钩子再转交底层驱动。
 func TestHookComposition(t *testing.T) {
 	fake := &fakeDB{}
-	Wrap("mysql", func() gdb.Driver { return fakeDriver{db: fake} })
+	Wrap("mysql", testDialect, func() gdb.Driver { return fakeDriver{db: fake} })
 
 	db, err := gdb.New(gdb.ConfigNode{Type: "mysql"})
 	if err != nil {
@@ -263,15 +291,15 @@ func TestHookComposition(t *testing.T) {
 	}
 }
 
-// TestWrapUnregisteredDialectPanics Wrap 遇到没有方言档的类型必须 panic, 而不是装一个
-// "引号规则不对"的钩子 (那会把 fail-close 变成 fail-open)。
+// TestWrapUnregisteredDialectPanics Wrap 对档位无效或 Name 与驱动类型不一致的方言档
+// 必须 panic, 而不是装一个"引号规则不对"的钩子 (那会把 fail-close 变成 fail-open)。
 func TestWrapUnregisteredDialectPanics(t *testing.T) {
 	defer func() {
 		if r := recover(); r == nil {
-			t.Fatalf("expected panic for unregistered dialect")
+			t.Fatalf("expected panic for mismatched dialect name")
 		}
 	}()
-	Wrap("not-a-dialect", func() gdb.Driver { return fakeDriver{db: &fakeDB{}} })
+	Wrap("not-a-dialect", testDialect, func() gdb.Driver { return fakeDriver{db: &fakeDB{}} })
 }
 
 func TestConfigNodeTypes(t *testing.T) {
@@ -308,7 +336,7 @@ func TestGuard(t *testing.T) {
 
 	// 守卫只认 Wrap 登记过的类型; 这里只登记 mysql, 其余类型一律视为未装钩子
 	clearWrappedForTest()
-	Wrap("mysql", func() gdb.Driver { return fakeDriver{db: &fakeDB{}} })
+	Wrap("mysql", testDialect, func() gdb.Driver { return fakeDriver{db: &fakeDB{}} })
 
 	cases := []struct {
 		name    string

@@ -5,10 +5,12 @@
 // 有哪些定界符与前缀、转义规则如何。词法函数一律经方言档取这些规则, 不内建任何具体
 // 数据库的假设。
 //
-// 新增数据库 = 新增一份方言档 (登记进 dialects) + 对应的 ormfill/driver 子包, 改写逻辑不动。
-// 但方言档不只是"换个引号": 字面量规则若与目标库实际语义不一致, maskLiterals 会把真实
-// 代码当字面量抹掉, 白名单表随之"消失", 整条语句被原样放行 (fail-open 而非 fail-close)。
-// 每个方言档都必须配套自己的全形态用例 (允许/放行/fail-close) 才能登记。
+// 本文件只定义方言档的类型与共有词法方法; 各数据库的具体档位随自己的驱动子包提供
+// (ormfill/driver/<方言>/dialect.go, 注册时经 Wrap 交给本包)。新增数据库 = 新增一个
+// 驱动子包 (方言档 + Wrap 接线) + 配套全形态用例 (允许/放行/fail-close), 改写逻辑不动。
+// 方言档不只是"换个引号": 字面量规则若与目标库实际语义不一致, maskLiterals 会把真实
+// 代码当字面量抹掉, 白名单表随之"消失", 整条语句被原样放行 (fail-open 而非 fail-close),
+// 因此每份档位都必须配套自己的全形态用例才能登记。
 //
 // 词法层之外、方言档管不到的数据库差异 (部署前提):
 //   - 建表基线 manifest/sql/init.sql 只有 MySQL 版, 其余库需自行转换;
@@ -20,6 +22,8 @@ package ormfill
 import (
 	"slices"
 	"strings"
+
+	"github.com/gogf/gf/v2/errors/gerror"
 )
 
 // Dialect 方言档。
@@ -70,75 +74,28 @@ var tailKeywordsBase = []string{
 	"FOR UPDATE", "FOR SHARE",
 }
 
-// MySQL MySQL / MariaDB 方言档 (contrib drivers/mysql): 默认 sql_mode 语义 ——
-// 反引号标识标识符, 单引号与双引号均可作字符串定界, 反斜杠转义。
-// 边界: 开启 ANSI_QUOTES 后双引号变为标识符引号, 与本档"双引号 = 字符串"的假设冲突,
-// 部署时不要开启 (否则带双引号标识符的语句会被当作字面量遮蔽)。
-var MySQL = Dialect{
-	Name:             "mysql",
-	QuoteLeft:        '`',
-	QuoteRight:       '`',
-	StringQuotes:     `'"`,
-	BackslashEscape:  true,
-	MetadataKeywords: []string{"SHOW", "DESC", "DESCRIBE", "SET"},
-	TailKeywords: append(slices.Clone(tailKeywordsBase),
-		"LOCK IN SHARE MODE", "PROCEDURE", // MySQL 特有尾部形态
-	),
+// TailKeywords 构造方言档的尾部子句关键词表: 各方言共有的基线 + extra 追加项。
+func TailKeywords(extra ...string) []string {
+	return append(slices.Clone(tailKeywordsBase), extra...)
 }
 
-// PostgreSQL PG 方言档 (contrib drivers/pgsql, 驱动注册名 "pgsql"): 双引号标识标识符,
-// 单引号字符串, 标准串不转义 (standard_conforming_strings=on, 9.1+ 默认) —— E'…' 串
-// 内反斜杠转义, 由 EscapePrefixes 单独处理。美元引号 ($$…$$/$tag$…) 与 $n 手写占位符
-// 无法安全配对 → 拒绝; 普通串内反斜杠语义随服务器设置二义 → 拒绝。驱动把表名放在
-// '…'::regclass 等字面量里 (TableFields), 遮蔽后自然放行。
-var PostgreSQL = Dialect{
-	Name:                   "pgsql",
-	QuoteLeft:              '"',
-	QuoteRight:             '"',
-	StringQuotes:           "'",
-	EscapePrefixes:         "Ee",
-	RejectMaskedDollar:     true,
-	RejectBackslashInPlain: true,
-	MetadataKeywords:       []string{"SHOW", "SET"},
-	TailKeywords:           append(slices.Clone(tailKeywordsBase), "OFFSET", "WINDOW"),
-}
-
-// SQLite 方言档 (contrib drivers/sqlite): gf 驱动用反引号引用标识符; 单引号字符串,
-// 转义只有同引号双写, 反斜杠无转义含义 (无二义, 不需拒绝)。双引号在 SQLite 是标识符
-// 引号 (不遮蔽) —— 服务端把无法解析为标识符的 "…" 降级为字符串是上下文相关的容错,
-// 按标识符处理使内容可见, 差异只会走向"多拒" (fail-close)。PRAGMA 进元数据放行,
-// 否则驱动自己的 PRAGMA TABLE_INFO(`表`) 在租户语境下会被拒 (表名可见)。
-var SQLite = Dialect{
-	Name:             "sqlite",
-	QuoteLeft:        '`',
-	QuoteRight:       '`',
-	StringQuotes:     "'",
-	MetadataKeywords: []string{"PRAGMA", "SHOW", "SET"},
-	TailKeywords:     append(slices.Clone(tailKeywordsBase), "OFFSET", "WINDOW"),
-}
-
-// DM 达梦方言档 (contrib drivers/dm, 驱动注册名 "dm"): 双引号定界标识符 (内部连续两个
-// 双引号转义, 官方《SQL 语言使用手册》), 单引号字符串、同引号双写转义; LIMIT 偏移量,记录数
-// 为原生语法 (驱动不做 LIMIT 改写)。q'…'/E'…' 等前缀串的转义语义未经文档证实 → 拒绝;
-// 兼容模式 (COMPATIBLE_MODE) 对反斜杠的影响未证实 → 普通串内反斜杠亦拒绝。驱动内部的
-// 表结构查询把表名放在 '…' 字面量里 (ALL_TAB_COLUMNS), 遮蔽后自然放行。
-var DM = Dialect{
-	Name:                   "dm",
-	QuoteLeft:              '"',
-	QuoteRight:             '"',
-	StringQuotes:           "'",
-	RejectPrefixes:         "EeQq",
-	RejectBackslashInPlain: true,
-	MetadataKeywords:       []string{"SHOW", "SET"},
-	TailKeywords:           append(slices.Clone(tailKeywordsBase), "OFFSET", "WINDOW"),
-}
-
-// dialects 已实现的方言档 (键 = 驱动类型名)。Wrap 只接受这里登记过的类型。
-var dialects = map[string]Dialect{
-	MySQL.Name:      MySQL,
-	PostgreSQL.Name: PostgreSQL,
-	SQLite.Name:     SQLite,
-	DM.Name:         DM,
+// validate 方言档完整性校验 (注册时调用): 引号与定界符缺失会让词法层把带引号的真实
+// 语句放行 (fail-open), 关键词缺失会让无 WHERE 的语句找不到注入点 —— 都必须在注册时
+// 暴露而不是静默生效。
+func (d Dialect) validate() error {
+	switch {
+	case d.Name == "":
+		return gerror.New("方言档无效: Name 为空")
+	case d.QuoteLeft == 0 || d.QuoteRight == 0:
+		return gerror.New("方言档无效: 标识符引号为空")
+	case d.StringQuotes == "":
+		return gerror.New("方言档无效: 字符串定界符为空")
+	case len(d.TailKeywords) == 0:
+		return gerror.New("方言档无效: 尾部子句关键词为空")
+	case len(d.MetadataKeywords) == 0:
+		return gerror.New("方言档无效: 元数据语句关键词为空")
+	}
+	return nil
 }
 
 // quoteWord 用标识符引号包裹一个词。
