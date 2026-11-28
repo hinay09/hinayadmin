@@ -14,6 +14,7 @@ package ormfill_test
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -21,8 +22,11 @@ import (
 
 	"hinay.cn/admin/internal/logic/ormfill"
 
+	ormclickhouse "hinay.cn/admin/internal/logic/ormfill/driver/clickhouse"
 	ormdm "hinay.cn/admin/internal/logic/ormfill/driver/dm"
+	ormmssql "hinay.cn/admin/internal/logic/ormfill/driver/mssql"
 	ormmysql "hinay.cn/admin/internal/logic/ormfill/driver/mysql"
+	ormoracle "hinay.cn/admin/internal/logic/ormfill/driver/oracle"
 	ormpgsql "hinay.cn/admin/internal/logic/ormfill/driver/pgsql"
 	ormsqlite "hinay.cn/admin/internal/logic/ormfill/driver/sqlite"
 )
@@ -33,6 +37,9 @@ var (
 	PostgreSQL = ormpgsql.Dialect
 	SQLite     = ormsqlite.Dialect
 	DM         = ormdm.Dialect
+	MSSQL      = ormmssql.Dialect
+	Oracle     = ormoracle.Dialect
+	ClickHouse = ormclickhouse.Dialect
 )
 
 var (
@@ -48,7 +55,10 @@ var (
 		MetadataKeywords: []string{"SHOW", "SET"},
 		TailKeywords:     MySQL.TailKeywords,
 	}
-	testDialects = []ormfill.Dialect{MySQL, PostgreSQL, SQLite, DM, testDoubleQuote, testBracket}
+	testDialects = []ormfill.Dialect{
+		MySQL, PostgreSQL, SQLite, DM, MSSQL, Oracle, ClickHouse,
+		testDoubleQuote, testBracket,
+	}
 )
 
 // translateQuotes 把 MySQL 形态 SQL 里的反引号成对换算为目标方言的标识符引号。
@@ -262,6 +272,10 @@ func TestDialectCanaryPassThrough(t *testing.T) {
 	}
 	for _, d := range testDialects {
 		for _, sql := range cases {
+			// SHOW 只在登记了该元数据关键词的方言下验证 (mssql/oracle 引擎没有 SHOW 语句)。
+			if sql == "SHOW CREATE TABLE `sys_user`" && !slices.Contains(d.MetadataKeywords, "SHOW") {
+				continue
+			}
 			in := translateQuotes(sql, d)
 			if got, _, changed, err := d.InjectSelectForTest(in, nil, 3); err != nil || changed || got != in {
 				t.Fatalf("[%s] expected pass-through: %q → %q changed=%v err=%v", d.Name, in, got, changed, err)
@@ -433,5 +447,58 @@ func TestDialectAdversarial(t *testing.T) {
 	// ---- MySQL 对照: E/q 前缀在 MySQL 语义里就是普通字符串 (转义全局开启), 不拒绝 ----
 	if _, _, changed, err := MySQL.InjectSelectForTest("SELECT * FROM `sys_config` WHERE `note`=E'ab' AND `k`=?", []any{1}, tid); err != nil || !changed {
 		t.Fatalf("mysql E-prefix is a plain string, changed=%v err=%v", changed, err)
+	}
+	// ---- MSSQL: 反斜杠是普通字符 (无转义含义), 正常配对注入 (PG/达梦同类语句被拒) ----
+	sql = `SELECT "id" FROM "sys_user" WHERE "name"='a\b' AND "status"=?`
+	got, args, changed, err = MSSQL.InjectSelectForTest(sql, []any{1}, tid)
+	want = `/*tenant:3*/ SELECT "id" FROM "sys_user" WHERE ( "name"='a\b' AND "status"=?) AND "tenant_id"=?`
+	if err != nil || !changed || got != want || !reflect.DeepEqual(args, []any{1, tid}) {
+		t.Fatalf("mssql backslash literal: got %q args=%v changed=%v err=%v\nwant %q", got, args, changed, err, want)
+	}
+	// ---- Oracle: q'' Q 引号串拒绝 (定界符可自定义, 无法安全配对) ----
+	for _, p := range []string{"q'[x]'", "Q'{y}'"} {
+		sql := `SELECT "id" FROM "sys_user" WHERE "name"=` + p + ` AND "status"=?`
+		if _, _, _, err := Oracle.InjectSelectForTest(sql, []any{1}, tid); err == nil || !strings.Contains(err.Error(), "前缀") {
+			t.Fatalf("oracle prefix %s must be refused, got %v", p, err)
+		}
+	}
+	// ---- Oracle: N'' 国别串按普通串配对 ----
+	got, _, changed, err = Oracle.InjectSelectForTest(`SELECT "id" FROM "sys_user" WHERE "name"=N'it''s'`, nil, tid)
+	want = `/*tenant:3*/ SELECT "id" FROM "sys_user" WHERE ( "name"=N'it''s') AND "tenant_id"=?`
+	if err != nil || !changed || got != want {
+		t.Fatalf("oracle N-string: got %q changed=%v err=%v\nwant %q", got, changed, err, want)
+	}
+	// ---- Oracle: 反斜杠是普通字符 (无转义含义), 正常配对注入 ----
+	if _, _, _, err := Oracle.InjectSelectForTest(`SELECT "id" FROM "sys_user" WHERE "name"='a\b'`, nil, tid); err != nil {
+		t.Fatalf("oracle backslash literal must pass, got %v", err)
+	}
+	// ---- Oracle: $ 是标识符合法字符 (V$SESSION), 字面量外 $ 不拒绝 (与 PG 的 RejectMaskedDollar 相反) ----
+	got, args, changed, err = Oracle.InjectSelectForTest(`SELECT "V$X" FROM "sys_user" WHERE "id"=?`, []any{1}, tid)
+	want = `/*tenant:3*/ SELECT "V$X" FROM "sys_user" WHERE ( "id"=?) AND "tenant_id"=?`
+	if err != nil || !changed || got != want || !reflect.DeepEqual(args, []any{1, tid}) {
+		t.Fatalf("oracle dollar identifier: got %q args=%v changed=%v err=%v\nwant %q", got, args, changed, err, want)
+	}
+	// ---- Oracle: 驱动内部表结构查询 (USER_TAB_COLUMNS, 表名在字面量里) 放行 ----
+	oraMeta := `SELECT c.COLUMN_NAME, c.DATA_TYPE FROM USER_TAB_COLUMNS c WHERE c.TABLE_NAME = 'SYS_POST'`
+	if got, _, changed, err := Oracle.InjectSelectForTest(oraMeta, nil, tid); err != nil || changed || got != oraMeta {
+		t.Fatalf("oracle internal metadata must pass through: changed=%v err=%v", changed, err)
+	}
+	// ---- ClickHouse: 反斜杠是转义符 (类 MySQL 语义), \' 不闭合字面量 ----
+	chSql := "SELECT `id` FROM `sys_user` WHERE `name`='a\\'b' AND `status`=?"
+	chGot, chArgs, chChanged, chErr := ClickHouse.InjectSelectForTest(chSql, []any{1}, tid)
+	chWant := "/*tenant:3*/ SELECT `id` FROM `sys_user` WHERE ( `name`='a\\'b' AND `status`=?) AND `tenant_id`=?"
+	if chErr != nil || !chChanged || chGot != chWant || !reflect.DeepEqual(chArgs, []any{1, tid}) {
+		t.Fatalf("clickhouse backslash escape: got %q args=%v changed=%v err=%v\nwant %q", chGot, chArgs, chChanged, chErr, chWant)
+	}
+	// ---- ClickHouse: SETTINGS 尾部子句前插入 (无 WHERE 语句的注入点兜底) ----
+	chGot, chArgs, chChanged, chErr = ClickHouse.InjectSelectForTest("SELECT `id` FROM `sys_user` SETTINGS max_threads=1", nil, tid)
+	chWant = "/*tenant:3*/ SELECT `id` FROM `sys_user` WHERE `tenant_id`=? SETTINGS max_threads=1"
+	if chErr != nil || !chChanged || chGot != chWant || !reflect.DeepEqual(chArgs, []any{tid}) {
+		t.Fatalf("clickhouse SETTINGS tail: got %q args=%v changed=%v err=%v\nwant %q", chGot, chArgs, chChanged, chErr, chWant)
+	}
+	// ---- ClickHouse: 驱动内部表结构查询 (system.columns, 表名在字面量里) 放行 ----
+	ckMeta := "select name from `system`.columns c where `table` = 'sys_user'"
+	if got, _, changed, err := ClickHouse.InjectSelectForTest(ckMeta, nil, tid); err != nil || changed || got != ckMeta {
+		t.Fatalf("clickhouse internal metadata must pass through: changed=%v err=%v", changed, err)
 	}
 }
