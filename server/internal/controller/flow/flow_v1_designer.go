@@ -8,6 +8,6 @@ import (
 	"hinay.cn/admin/internal/service"
 )
 
-func (c *ControllerV1) DesignerOptions(ctx context.Context, req *v1.FlowDesignerOptionsReq) (res *v1.FlowDesignerOptionsRes, err error) {
+func (c *ControllerV1) FlowDesignerOptions(ctx context.Context, req *v1.FlowDesignerOptionsReq) (res *v1.FlowDesignerOptionsRes, err error) {
 	return service.Flow().DesignerOptions(ctx, req)
 }
