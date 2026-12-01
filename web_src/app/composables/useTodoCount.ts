@@ -9,6 +9,8 @@
  * (与 docs/flow-frontend.md §5 方式B 的 useFlowTodos(flowKey) 业务列表打标组合式是两回事, 勿混名)
  */
 import { ref, watch } from 'vue'
+import { useFlowApi } from '~/composables/useApi'
+import { useUserStore } from '~/stores/user'
 
 /** 待办/待阅计数 (模块级单例) */
 const todoCount = ref(0)
