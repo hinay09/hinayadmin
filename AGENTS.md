@@ -33,7 +33,7 @@ There are **no automated tests**. Verify with `make vet` / `yarn build`.
 凡涉及表结构 / API 契约 / 生成产物的变更，**一律先用 gf gen 生成基座，再在其上做业务修改**，不要凭空手写生成目录里的东西。三条命令均**裸跑（不带任何参数）、零额外配置**（dao 数据源见 `server/hack/config.yaml`）；每次生成后必须 `make vet` —— 生成代码有问题先解决生成问题，剩下的才是业务处理。
 
 1. **表结构变更（新表/新列）**：先改 `manifest/sql/init.sql` 基线，并对开发库执行对应的**增量 DDL**（`CREATE TABLE` / `ALTER TABLE`，**正常不允许清库重建**）→ 裸跑 `gf gen dao` 重新生成 `internal/dao` + `internal/model/{entity,do}` → 再写/改 logic 与手写 model（`internal/model/*.go` 如 `BizMessage` 不归 gen 管）。**绝不手改** `entity/do/dao` 生成目录。
-2. **API 变更**：先改 `api/<mod>/v1/*.go`（Req/Res + `g.Meta`）→ 裸跑 `gf gen ctrl` 同步 `api/<mod>/<mod>.go` 接口与 controller 透传 → logic 实现跟上。
+2. **API 变更**：先改 `api/<mod>/v1/*.go`（Req/Res + `g.Meta`）→ 裸跑 `gf gen ctrl` 同步 `api/<mod>/<mod>.go` 接口与 controller → logic 实现跟上。⚠️ **新增 API 的 controller 方法文件是 `CodeNotImplemented` 占位**（gen 只对已实现方法保真重生成），必须手工补成单行 service 透传，收尾时 `grep -r CodeNotImplemented internal/controller/` 应为空。
 3. **service 接口**：裸跑 `gf gen service`，扫描 `internal/logic/` 全部业务包、按包生成单个 `service/<mod>.go`（幂等，重跑零 diff）；新增业务模块**零配置**直接生效。例外：`service/tenant.go` / `service/tenantpackage.go` 人工维护（自定义头注释，生成器自动忽略）。
 4. **目录规约（gen service 正常运转的前提）**：`internal/logic/` **只放走标准 service 分层（controller→service→logic）的业务模块**；跨切面基础设施包（被其他 logic 直接 import、无 service 间接层）一律放 `internal/` 平级目录 —— 如 `internal/sms`、`internal/storage`、`internal/configx`、`internal/notify`、`internal/ormfill`、`internal/pwdpolicy`。**不要**把这类包放进 `internal/logic/`：裸跑 gen service 会为它们生成空壳（`type ()`）或带实现 import 的循环依赖文件，破坏编译。
 5. 生成 diff 中的正常噪音：dao internal `Group()`/`Transaction` 英文注释措辞（随 gf 版本漂移）、struct tag/description 对齐重排、`logic/logic.go` 自动增删注册导入、接口注释随 logic 文档注释同步、方法位置重排（签名语义不变）——重点核对字段结构与方法签名本身；收工前 `make fmt`。
