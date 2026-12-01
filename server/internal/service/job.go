@@ -20,6 +20,8 @@ type (
 		// Handlers 已注册处理器名称 (排序后返回)。
 		Handlers() []string
 		// Start 应用启动时加载启用任务加入调度 (cmd 调用, 幂等)。
+		// sys_job 为 A 类隔离表: 以平台视角 (不注入) 加载**全租户**任务 —— 租户管理员
+		// 创建的任务同样需要调度, 执行时再按行内 tenant_id 构造租户上下文 (§6-job)。
 		Start(ctx context.Context) error
 		// List 任务分页列表。
 		List(ctx context.Context, req *v1.JobListReq) (res *v1.JobListRes, err error)

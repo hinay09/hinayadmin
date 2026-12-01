@@ -244,13 +244,25 @@ async function quickReject(row: LeaveRow) {
 }
 ```
 
-### 待办角标
+### 待办角标 (已实现: `useTodoCount` + `TodoBell`)
+
+全局待办感知已内置, 业务页零成本获得:
+
+- **`app/composables/useTodoCount.ts`** — 模块级单例 `{ todo, cc, refresh }` (调 `api.taskCount()`),
+  SSE 新消息到达时由 MessageBell 调 `notifyTodoCountChanged()` 即时刷新, 路由切换防抖兜底。
+- **`app/components/TodoBell.vue`** — 顶栏待办图标 + 角标, 点击直达 `/flow/center`; 已挂默认布局。
+- 审批中心页 (`flow/center`) 的 tab 角标与顶栏共享同一份计数, 页内操作后 `refresh()` 即全局同步。
 
 ```ts
-const counts = ref({ todo: 0, cc: 0 })
-async function loadCounts() { counts.value = await api.taskCount() }
-// 挂顶栏图标 `el-badge :value="counts.todo"`, 或进入页面时刷新; 用法可参照 flow/center 页
+// 自定义仪表盘卡片等场景直接消费共享计数
+const { todo, cc, refresh } = useTodoCount()
 ```
+
+> 与 §5 方式B 预留的 `useFlowTodos(flowKey)` (业务列表按 bizId 打"待我审批"标记) 是两回事, 勿混名。
+
+另有两处体验已内置: 待办列表**行内快捷同意**与服务端**批量同意**
+(`api.taskBatchApprove(ids, comment)` → `{total, success, failures:[{taskId,error}]}`, 逐条独立事务);
+**消息深链** —— 流程消息由引擎写入 `refType='flow' + refId=实例ID`, 消息铃/消息列表点击直达 `/flow/detail`。
 
 ## 七、业务页三大公共组件 (提交审批 / 审批历史 / 流程图)
 

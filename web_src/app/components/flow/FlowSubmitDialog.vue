@@ -4,7 +4,7 @@
  *  - 人工发起: 不传 handler, 直接 api.instStart (无业务关联, bizId=0);
  *  - 业务发起: 传 flowKey + handler, 审批人/表单选择结果交业务 API (后端 StartForBiz);
  *    业务单表单由页面自己维护时传 :show-form="false" 仅选审批人, :show-title="false" 隐藏标题。
- * 用法见 docs/pro/flow-frontend.md。
+ * 用法见 docs/flow-frontend.md。
  */
 import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
@@ -86,6 +86,9 @@ watch(() => props.modelValue, async (v) => {
   }
 })
 
+/** flowKey 绑定模式下无可用定义 (未发布/已停用): 表单不可提交, 给出明确指引而非仅提交校验拦截 */
+const flowMissing = computed(() => !!props.flowKey && !loading.value && !form.defId)
+
 function onDefChange() {
   form.data = { ...(props.formData || {}) }
   form.selfSelects = {}
@@ -139,6 +142,8 @@ async function submit() {
         <el-tag>{{ currentDef?.name || flowKey }}</el-tag>
         <span style="margin-left:8px;font-size:12px;color:var(--el-text-color-secondary)">v{{ currentDef?.version || '-' }}</span>
       </el-form-item>
+      <el-alert v-if="flowMissing" type="warning" :closable="false" show-icon style="margin-bottom:12px"
+        :title="`流程「${flowKey}」尚未发布或已停用, 请先在 流程定义 页发布后再提交`" />
       <el-form-item v-if="showTitle" label="申请标题" required>
         <el-input v-model="form.title" maxlength="120" placeholder="如: 请假 3 天" />
       </el-form-item>
@@ -160,7 +165,7 @@ async function submit() {
     <template #footer>
       <el-button @click="visible = false">取消</el-button>
       <!-- 不挂权限指令: 人工模式的入口页自行用 flow:instance:start 控制, 业务模式由业务权限控制 -->
-      <el-button type="primary" :loading="submitting" @click="submit">提交审批</el-button>
+      <el-button type="primary" :loading="submitting" :disabled="flowMissing" @click="submit">提交审批</el-button>
     </template>
   </el-dialog>
 </template>

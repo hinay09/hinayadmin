@@ -38,11 +38,15 @@ type (
 		InstanceList(ctx context.Context, in *v1.FlowInstanceListReq) (res *v1.FlowInstanceListRes, err error)
 		// InstanceDetail 实例详情: 表单/节点树取实例快照 (存量旧数据兜底定义行) + 任务 + 时间线。
 		InstanceDetail(ctx context.Context, in *v1.FlowInstanceDetailReq) (res *v1.FlowInstanceDetailRes, err error)
-		// InstanceCancel 发起人撤销流程 (运行中或退回待重提均可撤销)。
+		// InstanceCancel 发起人撤销流程 (运行中、退回待重提或已撤回待重提均可撤销)。
 		InstanceCancel(ctx context.Context, in *v1.FlowInstanceCancelReq) (res *v1.FlowInstanceCancelRes, err error)
-		// InstanceWithdraw 发起人撤回流程 (尚无审批人同意时收回, 待修改后重提)。
+		// InstanceWithdraw 发起人撤回: 尚无任何审批人同意时收回流程, 实例转入已撤回态(7)。
+		// 与撤销的区别: 撤销是终态(4)并触发 OnCanceled; 撤回是"收回待改"——实例未结束,
+		// 修改表单后重新提交 (复用 InstanceResubmit), 业务回调 OnWithdrawn (未注册回退 OnReturned)。
+		// 时机约束: 本轮已有审批人同意 (存在状态2任务) 则不可撤回, 提示改走撤销;
+		// 驳回退回重提的旧轮同意已被置为失效(6), 不构成阻断。
 		InstanceWithdraw(ctx context.Context, in *v1.FlowInstanceWithdrawReq) (res *v1.FlowInstanceWithdrawRes, err error)
-		// InstanceResubmit 重新提交: 仅退回态(6)/已撤销(4)且发起人可操作 —— 撤销后仍可改表单再次发起。
+		// InstanceResubmit 重新提交: 仅退回态(6)/已撤销(4)/已撤回(7)且发起人可操作 —— 撤销后仍可改表单再次发起。
 		// 沿用实例快照的流程定义 (可顺带修改表单数据); 重新提交流程从头重走, 历史轮次保留。
 		InstanceResubmit(ctx context.Context, in *v1.FlowInstanceResubmitReq) (res *v1.FlowInstanceResubmitRes, err error)
 		// InstanceTerminate 管理员终止流程: 运行中实例立即结束, 待办作废、原同意置已失效。
@@ -50,7 +54,12 @@ type (
 		// InstanceUrge 发起人催办: 通知实例当前全部待办审批人 (同实例 10 分钟内限一次)。
 		InstanceUrge(ctx context.Context, in *v1.FlowInstanceUrgeReq) (res *v1.FlowInstanceUrgeRes, err error)
 		// TaskApprove 同意: 或签首签即过节点, 会签须全部同意后过节点并推进。
+		// 事务内核 approveInTx 与超时自动通过 (timeoutScan) 共用; 单条路径抽成 approveOne 供批量复用。
 		TaskApprove(ctx context.Context, in *v1.FlowTaskApproveReq) (res *v1.FlowTaskApproveRes, err error)
+		// TaskBatchApprove 批量同意: 待办列表一次处理多任务。
+		// 逐条走单条同意的完整路径 (独立事务/独立通知/独立业务回调), 单条失败不影响其余;
+		// 失败原因 (任务已被并发处理、流程被他人推进结束等) 按条记入 failures 交前端逐条提示。
+		TaskBatchApprove(ctx context.Context, in *v1.FlowTaskBatchApproveReq) (res *v1.FlowTaskBatchApproveRes, err error)
 		// TaskReject 驳回: 节点级动作 —— 驳回者的待办置已驳回, 同节点其余待办作废。
 		// 回退目标二选一: 默认退回发起人 (发起人可修改后重新提交或撤销);
 		// targetNodeId 非空时退回到该**已审批节点**重新处理 (实例保持运行, 从该节点起依次重审)。
@@ -59,10 +68,15 @@ type (
 		// TaskTransfer 转办: 将我的待办审批任务转给指定人处理。
 		// 原任务置已转出 (状态4), 目标人生成同节点新待办; 会签同伴不受影响。
 		TaskTransfer(ctx context.Context, in *v1.FlowTaskTransferReq) (res *v1.FlowTaskTransferRes, err error)
-		// TaskDelegate 委派: 将我的待办交被委托人先行处理, 其提交意见后回到本人终审。
-		// 原任务置已委派(状态7)挂起, 被委托人生成 delegate_from_id 指向原任务的代办待办。
+		// TaskDelegate 委派: 将我的待办交给被委托人先行处理 (代办后回到我终审)。
+		// 与转办的区别: 转办后原审批人出局; 委派后原任务置已委派(状态7)挂起,
+		// 被委托人生成 delegate_from_id 指向原任务的代办待办, 其通过「委派处理」
+		// 提交意见后任务回到原审批人做最终同意/驳回。
+		// 或签/会签计数时该对任务整体仍算一票: 原任务(7)不计待办, 代办行(1)计一票。
 		TaskDelegate(ctx context.Context, in *v1.FlowTaskDelegateReq) (res *v1.FlowTaskDelegateRes, err error)
 		// TaskDelegateResolve 委派处理: 被委托人提交处理意见, 任务回到原审批人终审。
+		// 被委托人行置委办完成(状态8, 终态, 不计入会签/或签统计); 原任务从已委派(7)
+		// 恢复为待办(1)。若节点/实例已被并发动作推进 (原任务已作废), 仅收尾被委托人行。
 		TaskDelegateResolve(ctx context.Context, in *v1.FlowTaskDelegateResolveReq) (res *v1.FlowTaskDelegateResolveRes, err error)
 		// TaskAppend 加签: 以我的待办所在节点为锚, 追加必要审批人。
 		// 语义 (钉钉式"同时加签"): 节点全部待办转为会签 —— 原处理人与新加人均须同意,

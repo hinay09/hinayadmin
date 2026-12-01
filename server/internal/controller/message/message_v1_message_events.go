@@ -10,7 +10,7 @@ import (
 	"github.com/gogf/gf/v2/frame/g"
 
 	v1 "hinay.cn/admin/api/message/v1"
-	"hinay.cn/admin/internal/logic/notify"
+	"hinay.cn/admin/internal/notify"
 	"hinay.cn/admin/internal/service"
 	"hinay.cn/admin/utility/contextx"
 	"hinay.cn/admin/utility/xerror"

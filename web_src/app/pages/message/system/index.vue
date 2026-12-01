@@ -128,6 +128,13 @@ async function handleSubmit() {
 
 async function openDetail(row: MessageItem) {
   const d = await api.inboxRead(row.id)
+  // 流程消息直达审批详情 (refType=flow 由流程引擎写入消息引用)
+  if (d?.refType === 'flow' && d?.refId) {
+    navigateTo({ path: '/flow/detail', query: { id: String(d.refId) } })
+    const target = list.value.find((x) => x.id === row.id)
+    if (target) target.isRead = true
+    return
+  }
   detail.value = d
   detailVisible.value = true
   // 同步列表已读状态

@@ -21,8 +21,8 @@ import (
 	"github.com/gogf/gf/v2/os/gtime"
 	"github.com/gogf/gf/v2/util/guid"
 
+	"hinay.cn/admin/internal/configx"
 	"hinay.cn/admin/internal/consts"
-	"hinay.cn/admin/internal/logic/configx"
 	"hinay.cn/admin/utility/contextx"
 )
 

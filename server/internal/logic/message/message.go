@@ -12,8 +12,8 @@ import (
 	v1 "hinay.cn/admin/api/message/v1"
 	"hinay.cn/admin/internal/dao"
 	"hinay.cn/admin/internal/logic/casbinx"
-	"hinay.cn/admin/internal/logic/notify"
 	"hinay.cn/admin/internal/model"
+	"hinay.cn/admin/internal/notify"
 	"hinay.cn/admin/internal/service"
 	"hinay.cn/admin/utility/contextx"
 	"hinay.cn/admin/utility/response"
@@ -107,6 +107,8 @@ func (s *sMessage) SystemCreate(ctx context.Context, in *v1.MessageSystemCreateR
 			"sender_id":    senderId,
 			"target_scope": in.TargetScope,
 			"receiver_id":  0,
+			"ref_type":     in.RefType,
+			"ref_id":       in.RefId,
 		}).InsertAndGetId()
 		if ie != nil {
 			return ie
@@ -733,6 +735,8 @@ func decorateMessages(ctx context.Context, msgs []*model.BizMessage, userId uint
 			TargetScope:  m.TargetScope,
 			ReceiverId:   m.ReceiverId,
 			ReceiverName: userNameMap[m.ReceiverId],
+			RefType:      m.RefType,
+			RefId:        m.RefId,
 			CreatedAt:    m.CreatedAt,
 			UpdatedAt:    m.UpdatedAt,
 		}

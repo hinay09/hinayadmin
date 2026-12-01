@@ -26,6 +26,8 @@ type BizMessage struct {
 	SenderId    uint64      `json:"senderId"    orm:"sender_id"`
 	TargetScope int         `json:"targetScope" orm:"target_scope"`
 	ReceiverId  uint64      `json:"receiverId"  orm:"receiver_id"`
+	RefType     string      `json:"refType"     orm:"ref_type"`
+	RefId       uint64      `json:"refId"       orm:"ref_id"`
 	Status      int         `json:"status"      orm:"status"`
 	CreatedAt   *gtime.Time `json:"createdAt"   orm:"created_at"`
 	UpdatedAt   *gtime.Time `json:"updatedAt"   orm:"updated_at"`

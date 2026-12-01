@@ -27,8 +27,8 @@ type SysJobColumns struct {
 	Handler          string // 处理器名称(需已注册)
 	CronExpr         string // cron表达式(6位: 秒 分 时 日 月 周)
 	Params           string // 任务参数(JSON, 可空)
+	ConcurrentPolicy string // 并发策略:allow=各实例并行,skip=跨实例互斥(Redis锁,多副本部署推荐)
 	Status           string // 状态:1=启动,0=暂停
-	ConcurrentPolicy string // 并发策略
 	Remark           string // 备注
 	CreateId         string // 创建人ID(ORM自动填充)
 	UpdateId         string // 最后修改人ID(ORM自动填充)
@@ -45,8 +45,8 @@ var sysJobColumns = SysJobColumns{
 	Handler:          "handler",
 	CronExpr:         "cron_expr",
 	Params:           "params",
-	Status:           "status",
 	ConcurrentPolicy: "concurrent_policy",
+	Status:           "status",
 	Remark:           "remark",
 	CreateId:         "create_id",
 	UpdateId:         "update_id",

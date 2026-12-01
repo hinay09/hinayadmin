@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"hinay.cn/admin/internal/logic/configx"
+	"hinay.cn/admin/internal/configx"
 	"hinay.cn/admin/utility/xerror"
 )
 

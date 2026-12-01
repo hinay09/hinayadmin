@@ -149,7 +149,15 @@ func advanceFlow(ctx context.Context, tx gdb.TX, def *entity.WfDefinition, inst 
 		}
 	}
 	// 走到链尾: 全部节点通过
-	return finishInstance(ctx, tx, inst, instStatusApproved)
+	if err := finishInstance(ctx, tx, inst, instStatusApproved); err != nil {
+		return err
+	}
+	// 通知发起人审批通过 (此前通过后发起人收不到任何消息, 只能反复自查; 人工同意/超时自动通过共用本路径)
+	notify.add(inst.StartUserId,
+		fmt.Sprintf("审批通过: %s", inst.Title),
+		fmt.Sprintf("恭喜! 您发起的「%s」(流程: %s) 已全部审批通过, 可到 审批中心-我发起的 查看结果。",
+			inst.Title, inst.FlowName))
+	return nil
 }
 
 // finishInstance 结束实例 (事务内调用), 同步刷新内存状态。
@@ -464,17 +472,22 @@ type notifyMsg struct {
 	receiver uint64
 	title    string
 	content  string
+	// >0=本条关联的流程实例ID: 消息落库时写入引用字段, 前端点击消息直达实例详情页
+	instanceId uint64
 }
 
 // notifySink 事务内累积、提交后发送的通知队列。
 type notifySink struct {
 	sender uint64
-	msgs   []notifyMsg
+	// 当前动作关联的实例ID: 一次任务动作只涉及一个实例, 创建 sink 后绑定,
+	// 该 sink 发出的全部消息携带同一引用 (0=非流程消息)
+	instanceId uint64
+	msgs       []notifyMsg
 }
 
 // add 事务内追加一条待发通知 (不落库, 提交后由 flush 统一发送)。
 func (n *notifySink) add(receiver uint64, title, content string) {
-	n.msgs = append(n.msgs, notifyMsg{receiver: receiver, title: title, content: content})
+	n.msgs = append(n.msgs, notifyMsg{receiver: receiver, title: title, content: content, instanceId: n.instanceId})
 }
 
 // flush 事务提交后发送系统通知 (定向用户, 尽力而为, 失败仅记日志)。
@@ -484,9 +497,10 @@ func (n *notifySink) flush(ctx context.Context) {
 	if len(n.msgs) == 0 {
 		return
 	}
-	// 相同标题+内容合并接收人, 一次系统通知批量定向
+	// 相同标题+内容 (含实例引用) 合并接收人, 一次系统通知批量定向
 	type batch struct {
 		title, content string
+		instanceId     uint64
 		ids            []uint64
 		seen           map[uint64]bool
 	}
@@ -496,10 +510,10 @@ func (n *notifySink) flush(ctx context.Context) {
 		if m.receiver == 0 {
 			continue
 		}
-		key := m.title + "\x00" + m.content
+		key := m.title + "\x00" + m.content + "\x00" + u64str(m.instanceId)
 		b, ok := index[key]
 		if !ok {
-			b = &batch{title: m.title, content: m.content, seen: map[uint64]bool{}}
+			b = &batch{title: m.title, content: m.content, instanceId: m.instanceId, seen: map[uint64]bool{}}
 			index[key] = b
 			order = append(order, b)
 		}
@@ -510,14 +524,19 @@ func (n *notifySink) flush(ctx context.Context) {
 		b.ids = append(b.ids, m.receiver)
 	}
 	for _, b := range order {
-		if _, err := service.Message().SystemCreate(ctx, &v1msg.MessageSystemCreateReq{
+		req := &v1msg.MessageSystemCreateReq{
 			Title:       truncateRunes(b.title, 128),
 			Content:     b.content,
 			Level:       1,
 			Status:      1,
 			TargetScope: 3,
 			TargetIds:   b.ids,
-		}); err != nil {
+		}
+		if b.instanceId > 0 {
+			// 流程消息携带实例引用: 前端据 refType/refId 从消息直达审批详情
+			req.RefType, req.RefId = "flow", b.instanceId
+		}
+		if _, err := service.Message().SystemCreate(ctx, req); err != nil {
 			g.Log().Warningf(ctx, "flow notify users %v failed: %v", b.ids, err)
 		}
 	}

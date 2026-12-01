@@ -10,6 +10,7 @@ import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessage, ElNotification } from 'element-plus'
 import { Bell } from '@element-plus/icons-vue'
 import { useMessageApi, type MessageItem, type MessageUnreadCount } from '~/composables/useApi'
+import { notifyTodoCountChanged } from '~/composables/useTodoCount'
 import { useUserStore } from '~/stores/user'
 
 const api = useMessageApi()
@@ -165,6 +166,8 @@ function handleSseFrame(frame: string) {
     }
     catch {}
     fetchUnreadCount()
+    // 流程事件 (待办/通过/驳回/催办...) 全部产生系统消息: 新消息到达即刷新全局待办角标
+    notifyTodoCountChanged()
   }
 }
 
@@ -218,8 +221,14 @@ async function openItem(item: MessageItem) {
     await api.inboxRead(item.id)
   }
   catch {}
-  // 携带 id 跳转到列表页，列表页会监听 query 自动弹出详情抽屉
-  router.push(msgRoute(item.type, item.id))
+  // 流程消息直达审批详情 (refType=flow 由流程引擎写入消息引用)
+  if (item.refType === 'flow' && item.refId) {
+    router.push({ path: '/flow/detail', query: { id: String(item.refId) } })
+  }
+  else {
+    // 携带 id 跳转到列表页，列表页会监听 query 自动弹出详情抽屉
+    router.push(msgRoute(item.type, item.id))
+  }
   // 刷新未读数与预览
   fetchUnreadCount()
   fetchPreviewList(item.type === 1 ? 1 : 2)

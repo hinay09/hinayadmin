@@ -56,7 +56,7 @@ SELECT username FROM sys_user WHERE deleted_at IS NULL AND tenant_id<>1
 ### 3.1 新增业务表
 
 1. DDL 带 `tenant_id BIGINT UNSIGNED NOT NULL DEFAULT 1` + `KEY idx_tenant (tenant_id)`；
-2. 在 `server/internal/logic/ormfill/tenantorm.go` 的 `tenantTables` 登记（A 类隔离表）；
+2. 在 `server/internal/ormfill/tenantorm.go` 的 `tenantTables` 登记（A 类隔离表）；
 3. 有 `create_id/update_id` 审计列的表同时在 `ormfill.go` 的 `fillTables` 登记；
 4. 唯一键必须租户化：`(tenant_id, col)`（全局唯一业务号需含租户短码或按租户独立序列）；
 5. 建表语句保留 `DROP TABLE IF EXISTS` 前缀（幂等重建，防旧库结构残留）。
@@ -90,7 +90,7 @@ SELECT username FROM sys_user WHERE deleted_at IS NULL AND tenant_id<>1
 
 ### 3.4 配置读取（sys_config）
 
-一律走 `internal/logic/configx`，**不要**直接 `dao.SysConfig` 查询（租户上下文直查会"丢失"平台行）：
+一律走 `internal/configx`，**不要**直接 `dao.SysConfig` 查询（租户上下文直查会"丢失"平台行）：
 
 ```go
 configx.Value(ctx, tenantLite, "sys.name", def)   // 白名单键: 租户行 > 平台行
@@ -162,9 +162,9 @@ configx.PlatformPrefix(ctx, "file.storage.")       // 平台级前缀批量
 
 ```bash
 cd server
-go test ./internal/logic/ormfill/   # 注入器全形态 (允许/放行/fail-close 34 例)
+go test ./internal/ormfill/   # 注入器全形态 (允许/放行/fail-close 34 例)
 go test ./internal/logic/casbinx/   # 域化匹配器与域隔离
-go test ./internal/logic/configx/   # 配置覆盖读序
+go test ./internal/configx/   # 配置覆盖读序
 go test ./internal/logic/tenant/    # 授权集闭包/差集/平台专属判定
 make tenant-lint                    # 工程规约四项静态检查
 # 端到端冒烟 (前置: make run + initdb + sys.captcha_enable=false):

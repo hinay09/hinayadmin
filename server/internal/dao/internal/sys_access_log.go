@@ -82,7 +82,7 @@ func (dao *SysAccessLogDao) Columns() SysAccessLogColumns {
 	return dao.columns
 }
 
-// Group returns the configuration group name of the current DAO.
+// Group returns the database configuration group name of the current DAO.
 func (dao *SysAccessLogDao) Group() string {
 	return dao.group
 }
@@ -97,8 +97,8 @@ func (dao *SysAccessLogDao) Ctx(ctx context.Context) *gdb.Model {
 }
 
 // Transaction wraps the transaction logic using function f.
-// It rolls back the transaction and returns the error if the function f returns a non-nil error.
-// It commits the transaction and returns nil if the function f returns nil.
+// It rolls back the transaction and returns the error if function f returns a non-nil error.
+// It commits the transaction and returns nil if function f returns nil.
 //
 // Note: Do not commit or roll back the transaction in function f,
 // as it is automatically handled by this function.

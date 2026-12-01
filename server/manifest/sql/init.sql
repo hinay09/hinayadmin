@@ -273,16 +273,19 @@ CREATE TABLE IF NOT EXISTS `biz_message` (
   `sender_id`    BIGINT UNSIGNED NOT NULL DEFAULT 0   COMMENT '发送人ID',
   `target_scope` TINYINT      NOT NULL DEFAULT 0      COMMENT '系统通知范围:1=all,2=role,3=user;私信=0',
   `receiver_id`  BIGINT UNSIGNED NOT NULL DEFAULT 0   COMMENT '私信接收者ID',
+  `ref_type`     VARCHAR(32)  NOT NULL DEFAULT ''     COMMENT '跳转引用类型:flow=审批流程; 空=无引用',
+  `ref_id`       BIGINT UNSIGNED NOT NULL DEFAULT 0   COMMENT '跳转引用ID(如流程实例ID)',
   `status`       TINYINT      NOT NULL DEFAULT 1      COMMENT '状态:1=已发布,0=草稿',
-  `create_id`  BIGINT UNSIGNED NOT NULL DEFAULT 0      COMMENT '创建人ID(ORM自动填充)',
-  `update_id`  BIGINT UNSIGNED NOT NULL DEFAULT 0      COMMENT '最后修改人ID(ORM自动填充)',
+  `create_id`  BIGINT UNSIGNED NOT NULL DEFAULT 0     COMMENT '创建人ID(ORM自动填充)',
+  `update_id`  BIGINT UNSIGNED NOT NULL DEFAULT 0     COMMENT '最后修改人ID(ORM自动填充)',
   `created_at`   DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   `updated_at`   DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
   `deleted_at`   DATETIME     DEFAULT NULL            COMMENT '删除时间(软删)',
   PRIMARY KEY (`id`),
   KEY `idx_tenant` (`tenant_id`),
   KEY `idx_type_receiver` (`type`,`receiver_id`),
-  KEY `idx_sender` (`sender_id`)
+  KEY `idx_sender` (`sender_id`),
+  KEY `idx_ref` (`ref_type`,`ref_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci COMMENT='消息通知';
 
 -- ------------------------------------------------------------
@@ -1270,6 +1273,7 @@ INSERT IGNORE INTO `sys_api` (`path`,`method`,`group_name`,`description`) VALUES
   ('/api/v1/flow/tasks/{id}/append',      'POST',   '审批中心', '加签(当前节点追加必要审批人)'),
   ('/api/v1/flow/tasks/{id}/reduce',      'POST',   '审批中心', '减签(移除节点待办审批人)'),
   ('/api/v1/flow/tasks/{id}/approve',     'POST',   '审批中心', '同意'),
+  ('/api/v1/flow/tasks/batch-approve',    'POST',   '审批中心', '批量同意(逐条独立事务, 单条失败不影响其余)'),
   ('/api/v1/flow/tasks/{id}/reject',      'POST',   '审批中心', '驳回'),
   ('/api/v1/flow/tasks/{id}/read',        'PUT',    '审批中心', '抄送已读'),
   ('/api/v1/flow/tasks/count',            'GET',    '审批中心', '待办/待阅数量'),

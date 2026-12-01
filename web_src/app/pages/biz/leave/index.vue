@@ -12,7 +12,9 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox, type FormInstance } from 'element-plus'
 import { Search, Plus, Edit, Delete, Promotion, RefreshLeft, View } from '@element-plus/icons-vue'
 import FlowHistoryDialog from '~/components/flow/FlowHistoryDialog.vue'
+import FlowDiagramDialog from '~/components/flow/FlowDiagramDialog.vue'
 import FlowSubmitDialog from '~/components/flow/FlowSubmitDialog.vue'
+import { notifyTodoCountChanged } from '~/composables/useTodoCount'
 import { useUserStore } from '~/stores/user'
 import type { FlowSubmitPayload } from '~/composables/useApi/flow'
 import {
@@ -157,12 +159,17 @@ async function handleCancelFlow(row: LeaveItem) {
     await api.cancel(row.id)
     ElMessage.success('已撤销')
     load()
+    notifyTodoCountChanged() // 待办作废, 顶栏角标即时刷新
   } catch {} finally { flowSubmitting.value = 0 }
 }
 
 // 审批历史弹窗 (只需实例 ID)
 const historyVisible = ref(false)
 const historyId = ref(0)
+
+// 流程图弹窗 (标准三件套之一: 查看审批/历史/流程图, 只需实例 ID)
+const diagramVisible = ref(false)
+const diagramId = ref(0)
 
 onMounted(load)
 </script>
@@ -194,6 +201,9 @@ onMounted(load)
       </el-form>
 
       <el-table v-loading="loading" :data="list" border stripe style="margin-top:8px">
+        <template #empty>
+          <el-empty description="暂无请假申请, 点击「申请请假」发起" :image-size="88" />
+        </template>
         <el-table-column prop="id" label="ID" width="70" />
         <el-table-column v-if="isAdmin" prop="createName" label="申请人" width="110" />
         <el-table-column label="类型" width="80">
@@ -217,7 +227,7 @@ onMounted(load)
           </template>
         </el-table-column>
         <el-table-column prop="createdAt" label="申请时间" width="170" />
-        <el-table-column label="操作" width="300" fixed="right">
+        <el-table-column label="操作" width="340" fixed="right">
           <template #default="{ row }">
             <el-button v-if="leaveEditable(row)" v-permission="'biz:leave:submit'" link type="primary"
               :icon="Promotion" @click="openSubmit(row)">
@@ -234,6 +244,7 @@ onMounted(load)
               {{ row.flowStatus === 2 ? '去处理' : '查看审批' }}
             </el-button>
             <el-button v-if="row.flowInstance" link @click="historyId = row.flowInstance; historyVisible = true">历史</el-button>
+            <el-button v-if="row.flowInstance" link @click="diagramId = row.flowInstance; diagramVisible = true">流程图</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -277,6 +288,9 @@ onMounted(load)
 
     <!-- 审批历史 -->
     <FlowHistoryDialog v-model="historyVisible" :instance-id="historyId" />
+
+    <!-- 流程图 (节点运行状态可视化) -->
+    <FlowDiagramDialog v-model="diagramVisible" :instance-id="diagramId" />
 
     <!-- 提交审批公共弹窗: 业务模式 (:show-form=false, 表单数据由后端从业务表组装);
          流程定义将来加"发起人自选"节点时, 弹窗自动渲染选人 UI, 本页零改动 -->

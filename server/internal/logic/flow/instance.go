@@ -122,6 +122,7 @@ func startInstanceTx(ctx context.Context, def *entity.WfDefinition, title string
 			return ie
 		}
 		inst.Id = uint64(id)
+		notify.instanceId = inst.Id // 后续待办/抄送通知携带实例引用 (消息直达详情)
 		if ie = writeRecord(ctx, tx, inst.Id, 0, "start", "发起人", "submit", uid, userName, "提交申请"); ie != nil {
 			return ie
 		}
@@ -409,7 +410,7 @@ func (s *sFlow) InstanceWithdraw(ctx context.Context, in *v1.FlowInstanceWithdra
 		return nil, xerror.Wrap(xerror.CodeBusinessError, err)
 	}
 
-	notify := &notifySink{sender: uid}
+	notify := &notifySink{sender: uid, instanceId: inst.Id}
 	err = dao.WfInstance.Transaction(ctx, func(ctx context.Context, tx gdb.TX) error {
 		if te := lockInstanceRow(ctx, tx, inst.Id); te != nil {
 			return te
@@ -555,7 +556,7 @@ func (s *sFlow) InstanceResubmit(ctx context.Context, in *v1.FlowInstanceResubmi
 		return nil, xerror.New(xerror.CodeParamInvalid, err.Error())
 	}
 
-	notify := &notifySink{sender: uid}
+	notify := &notifySink{sender: uid, instanceId: inst.Id}
 	rerun := &entity.WfInstance{
 		Id: inst.Id, FlowKey: inst.FlowKey, BizId: inst.BizId, FlowName: inst.FlowName,
 		Title: inst.Title, FormData: formData, Status: instStatusRunning,
@@ -619,6 +620,11 @@ func (s *sFlow) InstanceTerminate(ctx context.Context, in *v1.FlowInstanceTermin
 		return nil, xerror.New(xerror.CodeParamInvalid, "仅运行中的流程可终止")
 	}
 
+	comment := strings.TrimSpace(in.Comment)
+	if comment == "" {
+		comment = "管理员终止流程"
+	}
+	notify := &notifySink{sender: uid, instanceId: inst.Id}
 	err = dao.WfInstance.Transaction(ctx, func(ctx context.Context, tx gdb.TX) error {
 		if e := lockInstanceRow(ctx, tx, inst.Id); e != nil {
 			return e
@@ -635,15 +641,17 @@ func (s *sFlow) InstanceTerminate(ctx context.Context, in *v1.FlowInstanceTermin
 		if e := finishInstance(ctx, tx, inst, instStatusTerminated); e != nil {
 			return e
 		}
-		comment := strings.TrimSpace(in.Comment)
-		if comment == "" {
-			comment = "管理员终止流程"
-		}
 		return writeRecord(ctx, tx, inst.Id, 0, "", "", "terminate", uid, userName, comment)
 	})
 	if err != nil {
 		return nil, xerror.Wrap(xerror.CodeBusinessError, err)
 	}
+	// 通知发起人流程被终止 (含原因; 终止是外部干预, 发起人不应事后才从列表发现)
+	notify.add(inst.StartUserId,
+		fmt.Sprintf("流程被终止: %s", inst.Title),
+		fmt.Sprintf("您发起的「%s」被管理员 %s 终止: %s。如有疑问请联系管理员。",
+			inst.Title, userName, comment))
+	notify.flush(ctx)
 	fireEvent(ctx, inst.FlowKey, inst.Status, inst.Id, inst.BizId)
 	return &v1.FlowInstanceTerminateRes{}, nil
 }
@@ -713,7 +721,7 @@ func (s *sFlow) InstanceUrge(ctx context.Context, in *v1.FlowInstanceUrgeReq) (r
 		return nil, xerror.Wrap(xerror.CodeBusinessError, err)
 	}
 
-	notify := &notifySink{sender: uid}
+	notify := &notifySink{sender: uid, instanceId: inst.Id}
 	seen := map[uint64]bool{}
 	for _, t := range pend {
 		if seen[t.AssigneeId] {

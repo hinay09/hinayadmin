@@ -192,6 +192,9 @@ onMounted(async () => {
       </el-form>
 
       <el-table v-loading="loading" :data="list" border stripe style="margin-top:8px">
+        <template #empty>
+          <el-empty description="暂无流程定义, 点击「新增流程」创建" :image-size="88" />
+        </template>
         <el-table-column prop="id" label="ID" width="70" />
         <el-table-column prop="name" label="流程名称" min-width="150" />
         <el-table-column prop="flowKey" label="流程标识" width="150" show-overflow-tooltip />

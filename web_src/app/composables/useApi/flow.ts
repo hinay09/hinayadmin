@@ -107,6 +107,8 @@ export interface FlowInstanceItem {
   id: number
   definitionId: number
   flowKey: string
+  /** 业务关联ID, 0=审批中心直接发起 */
+  bizId: number
   flowName: string
   title: string
   status: number
@@ -208,6 +210,9 @@ export function useFlowApi() {
     // 任务
     taskApprove: (id: number, comment: string, opts?: { silent?: boolean }) =>
       r.post(`/flow/tasks/${id}/approve`, { comment }, opts),
+    /** 批量同意: 逐条独立事务, 返回 {total, success, failures:[{taskId,error}]} */
+    taskBatchApprove: (ids: number[], comment: string, opts?: { silent?: boolean }) =>
+      r.post<{ total: number, success: number, failures: { taskId: number, error: string }[] }>('/flow/tasks/batch-approve', { ids, comment }, opts),
     taskReject: (id: number, comment: string, targetNodeId?: string) =>
       r.post(`/flow/tasks/${id}/reject`, { comment, targetNodeId: targetNodeId || undefined }),
     taskTransfer: (id: number, targetUserId: number, comment: string) =>

@@ -249,6 +249,7 @@ function handleFullscreen() {
           </el-tooltip>
           <SettingDrawer />
           <TenantSwitcher />
+          <TodoBell />
           <MessageBell />
           <el-divider direction="vertical" />
           <el-dropdown @command="handleDropdown">

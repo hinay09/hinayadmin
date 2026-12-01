@@ -18,6 +18,10 @@ export interface MessageItem {
   targetRoleIds: number[]
   targetUserIds: number[]
   targetRoleNames: string[]
+  /** 跳转引用类型: flow=审批流程; 空=无 (点击消息按此直达对应详情页) */
+  refType: string
+  /** 跳转引用ID (如流程实例ID) */
+  refId: number
   isRead: boolean
   createdAt: string
   updatedAt: string

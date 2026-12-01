@@ -340,6 +340,27 @@ type FlowTaskApproveReq struct {
 // FlowTaskApproveRes 同意响应。
 type FlowTaskApproveRes struct{}
 
+// FlowTaskBatchApproveItem 批量同意的单条失败明细 (成功条目不返回, 只计数)。
+type FlowTaskBatchApproveItem struct {
+	TaskId uint64 `json:"taskId"`
+	Error  string `json:"error" dc:"失败原因"`
+}
+
+// FlowTaskBatchApproveReq 批量同意: 待办列表一次处理多个任务。
+// 逐条独立事务, 单条失败 (并发已处理/流程已结束等) 不影响其余, 按条返回成败。
+type FlowTaskBatchApproveReq struct {
+	g.Meta  `path:"/flow/tasks/batch-approve" tags:"Flow" method:"post" summary:"批量同意"`
+	Ids     []uint64 `json:"ids"     v:"required|max:100#请选择任务|单次最多批量同意 100 条"`
+	Comment string   `json:"comment" dc:"审批意见 (选填, 应用于每条)"`
+}
+
+// FlowTaskBatchApproveRes 批量同意响应。
+type FlowTaskBatchApproveRes struct {
+	Total    int                         `json:"total"    dc:"提交条数 (去重后)"`
+	Success  int                         `json:"success"  dc:"成功条数"`
+	Failures []*FlowTaskBatchApproveItem `json:"failures" dc:"失败明细"`
+}
+
 // FlowRejectTarget 可驳回到的目标节点 (本实例历史已通过的审批节点)。
 type FlowRejectTarget struct {
 	NodeId   string `json:"nodeId"`

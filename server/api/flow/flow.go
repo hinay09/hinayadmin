@@ -29,6 +29,7 @@ type IFlowV1 interface {
 	FlowInstanceTerminate(ctx context.Context, req *v1.FlowInstanceTerminateReq) (res *v1.FlowInstanceTerminateRes, err error)
 	FlowInstanceUrge(ctx context.Context, req *v1.FlowInstanceUrgeReq) (res *v1.FlowInstanceUrgeRes, err error)
 	FlowTaskApprove(ctx context.Context, req *v1.FlowTaskApproveReq) (res *v1.FlowTaskApproveRes, err error)
+	FlowTaskBatchApprove(ctx context.Context, req *v1.FlowTaskBatchApproveReq) (res *v1.FlowTaskBatchApproveRes, err error)
 	FlowTaskReject(ctx context.Context, req *v1.FlowTaskRejectReq) (res *v1.FlowTaskRejectRes, err error)
 	FlowTaskTransfer(ctx context.Context, req *v1.FlowTaskTransferReq) (res *v1.FlowTaskTransferRes, err error)
 	FlowTaskDelegate(ctx context.Context, req *v1.FlowTaskDelegateReq) (res *v1.FlowTaskDelegateRes, err error)

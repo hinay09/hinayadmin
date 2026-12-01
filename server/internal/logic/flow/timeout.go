@@ -169,7 +169,7 @@ func timeoutRemind(ctx context.Context, inst *entity.WfInstance, t *entity.WfTas
 	}).Insert(); err != nil {
 		return err
 	}
-	notify := &notifySink{}
+	notify := &notifySink{instanceId: inst.Id}
 	notify.add(t.AssigneeId,
 		fmt.Sprintf("审批超时: %s", inst.Title),
 		fmt.Sprintf("「%s」的节点「%s」已超过 %d 小时办理期限, 请尽快到 审批中心-我的审批 处理。",
@@ -236,7 +236,7 @@ func timeoutTransfer(ctx context.Context, inst *entity.WfInstance, t *entity.WfT
 	if txErr != nil {
 		return txErr
 	}
-	notify := &notifySink{}
+	notify := &notifySink{instanceId: inst.Id}
 	notify.add(target.Id,
 		fmt.Sprintf("审批超时转办: %s", inst.Title),
 		fmt.Sprintf("「%s」的节点「%s」审批超时, 系统转办给您处理, 请到 审批中心-我的审批 尽快办理。",
@@ -254,7 +254,7 @@ func timeoutApprove(ctx context.Context, inst *entity.WfInstance, t *entity.WfTa
 		operatorId:   0,
 		operatorName: "系统",
 	}
-	notify := &notifySink{}
+	notify := &notifySink{instanceId: inst.Id}
 	err := dao.WfInstance.Transaction(ctx, func(ctx context.Context, tx gdb.TX) error {
 		return approveInTx(ctx, tx, act, inst, defSnapOf(inst), node, notify, "timeoutApprove")
 	})

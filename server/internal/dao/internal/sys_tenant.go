@@ -25,7 +25,7 @@ type SysTenantColumns struct {
 	Name         string // 租户名称
 	Code         string // 租户标识(子域名/登录码, 全局唯一, 创建后不可变)
 	Contact      string // 联系人
-	Plan         string // 套餐(展示标签, 预留)
+	Plan         string // 套餐(展示标签)
 	PackageId    string // 套餐ID(sys_tenant_package, 0=自定义/未绑定)
 	QuotaUsers   string // 用户数配额(0=不限, 预留)
 	QuotaStorage string // 存储配额字节(0=不限, 预留)

@@ -16,6 +16,7 @@ import {
   flowStatesFromTasks, flowEndState, parseFileItems,
   type FlowFileItem, type FlowFormField, type FlowInstanceDetail, type FlowNode, type FlowUserOption,
 } from '~/composables/useApi/flow'
+import { notifyTodoCountChanged } from '~/composables/useTodoCount'
 import FormRender from '~/components/flow/FormRender.vue'
 import FlowDiagram from '~/components/flow/FlowDiagram.vue'
 
@@ -155,6 +156,7 @@ async function act(approve: boolean) {
     ElMessage.success('已同意')
     comment.value = ''
     load()
+    notifyTodoCountChanged() // 动作改变待办分布, 顶栏角标即时刷新
   } catch {} finally { acting.value = false }
 }
 
@@ -184,6 +186,7 @@ async function confirmReject() {
     rejectVisible.value = false
     comment.value = ''
     load()
+    notifyTodoCountChanged() // 动作改变待办分布, 顶栏角标即时刷新
   } catch {} finally { acting.value = false }
 }
 
@@ -210,6 +213,7 @@ async function confirmTransfer() {
     ElMessage.success('已转办')
     transferVisible.value = false
     load()
+    notifyTodoCountChanged() // 动作改变待办分布, 顶栏角标即时刷新
   } catch {} finally { acting.value = false }
 }
 
@@ -236,6 +240,7 @@ async function confirmDelegate() {
     ElMessage.success('已委派, 待对方提交处理意见后回到你终审')
     delegateVisible.value = false
     load()
+    notifyTodoCountChanged() // 动作改变待办分布, 顶栏角标即时刷新
   } catch {} finally { acting.value = false }
 }
 
@@ -256,6 +261,7 @@ async function confirmDelegateResolve() {
     ElMessage.success('已提交处理意见, 待原审批人终审')
     comment.value = ''
     load()
+    notifyTodoCountChanged() // 动作改变待办分布, 顶栏角标即时刷新
   } catch {} finally { acting.value = false }
 }
 
@@ -274,6 +280,7 @@ async function urge() {
     await api.instUrge(instanceId.value, (r.value || '').trim())
     ElMessage.success('已发送催办提醒')
     load()
+    notifyTodoCountChanged() // 动作改变待办分布, 顶栏角标即时刷新
   } catch {}
 }
 
@@ -289,6 +296,7 @@ async function terminate() {
     await api.instTerminate(instanceId.value, (r.value || '').trim())
     ElMessage.success('已终止流程')
     load()
+    notifyTodoCountChanged() // 动作改变待办分布, 顶栏角标即时刷新
   } catch {}
 }
 
@@ -332,6 +340,7 @@ async function confirmAppend() {
     ElMessage.success('已加签, 当前节点转为会签')
     appendVisible.value = false
     load()
+    notifyTodoCountChanged() // 动作改变待办分布, 顶栏角标即时刷新
   } catch {} finally { acting.value = false }
 }
 
@@ -359,6 +368,7 @@ async function confirmReduce() {
     ElMessage.success('已减签')
     reduceVisible.value = false
     load()
+    notifyTodoCountChanged() // 动作改变待办分布, 顶栏角标即时刷新
   } catch {} finally { acting.value = false }
 }
 
@@ -378,6 +388,7 @@ async function handleResubmit() {
     })
     ElMessage.success('已重新提交')
     load()
+    notifyTodoCountChanged() // 动作改变待办分布, 顶栏角标即时刷新
   } catch {} finally { resubmitting.value = false }
 }
 
@@ -387,6 +398,7 @@ async function cancel() {
     await api.instCancel(instanceId.value)
     ElMessage.success('已撤销')
     load()
+    notifyTodoCountChanged() // 动作改变待办分布, 顶栏角标即时刷新
   } catch {}
 }
 
@@ -400,6 +412,7 @@ async function withdraw() {
     await api.instWithdraw(instanceId.value)
     ElMessage.success('已撤回, 可修改后重新提交')
     load()
+    notifyTodoCountChanged() // 动作改变待办分布, 顶栏角标即时刷新
   } catch {}
 }
 

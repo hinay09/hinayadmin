@@ -34,7 +34,7 @@
 - 定时任务管理: gcron 调度 + 网页端配置/一键启停/立即执行 + 执行日志 + 内置日志清理处理器
 - 组织数据权限: 角色 `data_scope` (全部/自定义组织/本部门/本部门及以下/仅本人), 多角色并集, `DataScope().Apply()` 一行接入业务查询
 - Excel 通用导入导出 (`utility/excelx`): 表头加粗/列宽自适应/中文附件名下载; 用户列表导出 + 用户导入(含模板下载/行级错误报告) 示例
-- 审计字段自动填充: 业务表统一带 `create_id`/`update_id` (`internal/logic/ormfill` 按 gdb 接口回调钩住驱动 DoInsert/DoUpdate/DoDelete/DoQuery/DoExec, 方言可插拔: MySQL/PG/SQLite/达梦/MSSQL/Oracle/ClickHouse), INSERT/UPDATE 自动记录操作人, 业务层零感知, `gf gen dao` 免维护
+- 审计字段自动填充: 业务表统一带 `create_id`/`update_id` (`internal/ormfill` 按 gdb 接口回调钩住驱动 DoInsert/DoUpdate/DoDelete/DoQuery/DoExec, 方言可插拔: MySQL/PG/SQLite/达梦/MSSQL/Oracle/ClickHouse), INSERT/UPDATE 自动记录操作人, 业务层零感知, `gf gen dao` 免维护
 - 密码策略 (配置驱动 `sys.password.*`): 复杂度校验(长度/大小写/数字/特殊字符) + 有效期 + 管理员创建/重置/导入后首登强制改密, 前端锁定改密页 + 后端中间件拦截业务 API 直至完成 (账号禁用/删除亦实时失效)
 - 个人中心: 资料修改 + 密码修改 + 头像上传 + 上次登录时间/IP + 安全设置
 - 找回密码 (短信验证码): 登录页"忘记密码"两步弹窗 (账号 → 验证码+新密码), 账号支持用户名/手机号 (与登录同口径), 新密码走一次性 RSA 加密 + 密码策略校验; 验证码 6 位/5 分钟/单次消费, 防爆破(单账号 5 次锁定)与防刷量(60s 间隔/日 10 条), demo 模式拦截 (`logic/auth/forgot.go`); 短信服务阿里云/腾讯云双实现 (`internal/sms`, 全局配置 `sms.*`, 未配置时报"短信服务未配置")
@@ -204,7 +204,7 @@ mysql -uroot -p hinay_admin < manifest/sql/init.sql
 > (配错时启动守卫直接拒绝启动)。但**初始化基线 `init.sql` 仅提供 MySQL 版本** ——
 > 其余数据库需自行转换建表脚本。达梦注意: 业务列/索引名避免含 `index` 字样
 > (gf 达梦驱动会改写该类标识符), 部署前提与各方言限制详见
-> `server/internal/logic/ormfill/dialect.go` 头注释。
+> `server/internal/ormfill/dialect.go` 头注释。
 
 `init.sql` 会创建以下表并写入种子数据:
 
@@ -629,7 +629,7 @@ make gen-api-sql CHECK=1               # 对照 manifest/sql 种子, 报告尚�
 - 有效期: `expire_days` (0=永不过期), 过期后登录强制改密;
 - 强制改密: 管理员创建用户/重置密码/导入用户后, 该用户 `must_change_pwd=1`, 下次登录前端路由守卫锁定到个人中心改密页, 改密成功后自动放行并回到来源页; 内置 admin 种子即启用 (公开默认密码首登必须改)。
 
-**审计字段 `create_id` / `update_id`** (业务层零感知): 新业务表的 DDL 带上这两列 (`BIGINT UNSIGNED NOT NULL DEFAULT 0`), 并把表名登记进 `internal/logic/ormfill` 的 `fillTables` 白名单即自动生效: INSERT 补 `create_id`+`update_id`, UPDATE 补 `update_id`, 取当前登录用户 (后台写入保持 0)。实现上按 [gdb 接口回调](https://goframe.org/docs/core/gdb-interface-callback) 继承 mysql 驱动重写 `DoInsert`/`DoUpdate` 并以 "mysql" 名覆盖注册, 与 `gf gen dao` 完全解耦。数据权限 (数据范围过滤) 与此独立, 需要的业务查询自行调用 `service.DataScope().Apply(...)`。
+**审计字段 `create_id` / `update_id`** (业务层零感知): 新业务表的 DDL 带上这两列 (`BIGINT UNSIGNED NOT NULL DEFAULT 0`), 并把表名登记进 `internal/ormfill` 的 `fillTables` 白名单即自动生效: INSERT 补 `create_id`+`update_id`, UPDATE 补 `update_id`, 取当前登录用户 (后台写入保持 0)。实现上按 [gdb 接口回调](https://goframe.org/docs/core/gdb-interface-callback) 继承 mysql 驱动重写 `DoInsert`/`DoUpdate` 并以 "mysql" 名覆盖注册, 与 `gf gen dao` 完全解耦。数据权限 (数据范围过滤) 与此独立, 需要的业务查询自行调用 `service.DataScope().Apply(...)`。
 
 **组织数据权限接入** (`logic/datascope`, 角色管理里的"数据范围"下拉即此配置):
 

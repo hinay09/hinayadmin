@@ -18,24 +18,56 @@ import (
 )
 
 // TaskApprove 同意: 或签首签即过节点, 会签须全部同意后过节点并推进。
-// 事务内核 approveInTx 与超时自动通过 (timeoutScan) 共用。
+// 事务内核 approveInTx 与超时自动通过 (timeoutScan) 共用; 单条路径抽成 approveOne 供批量复用。
 func (s *sFlow) TaskApprove(ctx context.Context, in *v1.FlowTaskApproveReq) (res *v1.FlowTaskApproveRes, err error) {
-	act := &taskAction{taskId: in.Id, comment: in.Comment}
+	if err = s.approveOne(ctx, in.Id, in.Comment); err != nil {
+		return nil, err
+	}
+	return &v1.FlowTaskApproveRes{}, nil
+}
+
+// approveOne 单条同意 (API 同意与批量同意共用): 校验 → 事务 → 提交后通知/业务回调。
+func (s *sFlow) approveOne(ctx context.Context, taskId uint64, comment string) error {
+	act := &taskAction{taskId: taskId, comment: comment}
 	inst, def, node, notify, err := s.loadAndValidateTask(ctx, act)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	err = dao.WfInstance.Transaction(ctx, func(ctx context.Context, tx gdb.TX) error {
 		return approveInTx(ctx, tx, act, inst, def, node, notify, "approve")
 	})
 	if err != nil {
-		return nil, xerror.Wrap(xerror.CodeBusinessError, err)
+		return xerror.Wrap(xerror.CodeBusinessError, err)
 	}
 
 	notify.flush(ctx)
 	fireEvent(ctx, inst.FlowKey, inst.Status, inst.Id, inst.BizId)
-	return &v1.FlowTaskApproveRes{}, nil
+	return nil
+}
+
+// TaskBatchApprove 批量同意: 待办列表一次处理多任务。
+// 逐条走单条同意的完整路径 (独立事务/独立通知/独立业务回调), 单条失败不影响其余;
+// 失败原因 (任务已被并发处理、流程被他人推进结束等) 按条记入 failures 交前端逐条提示。
+func (s *sFlow) TaskBatchApprove(ctx context.Context, in *v1.FlowTaskBatchApproveReq) (res *v1.FlowTaskBatchApproveRes, err error) {
+	if uid := contextx.UserId(ctx); uid == 0 {
+		return nil, xerror.New(xerror.CodeUnauthorized)
+	}
+	res = &v1.FlowTaskBatchApproveRes{}
+	seen := make(map[uint64]bool, len(in.Ids))
+	for _, id := range in.Ids {
+		if id == 0 || seen[id] {
+			continue // 重复/空 ID 去重静默跳过, 不占成败计数
+		}
+		seen[id] = true
+		res.Total++
+		if e := s.approveOne(ctx, id, in.Comment); e != nil {
+			res.Failures = append(res.Failures, &v1.FlowTaskBatchApproveItem{TaskId: id, Error: e.Error()})
+			continue
+		}
+		res.Success++
+	}
+	return res, nil
 }
 
 // approveInTx 同意的事务内核 (API 同意与超时自动通过共用):
@@ -521,7 +553,7 @@ func (s *sFlow) TaskDelegateResolve(ctx context.Context, in *v1.FlowTaskDelegate
 	}
 
 	if orig != nil && orig.AssigneeId != 0 {
-		notify := &notifySink{sender: uid}
+		notify := &notifySink{sender: uid, instanceId: inst.Id}
 		notify.add(orig.AssigneeId,
 			fmt.Sprintf("委派已办: %s", inst.Title),
 			fmt.Sprintf("%s 已完成「%s」节点「%s」的委派处理, 请回到审批中心-我的审批 做最终同意/驳回。",
@@ -574,7 +606,7 @@ func (s *sFlow) loadAnchorTask(ctx context.Context, taskId uint64) (
 	if act.task.AssigneeId != act.operatorId && !contextx.IsManagerAdmin(ctx) {
 		return nil, nil, nil, xerror.New(xerror.CodeForbidden, "仅节点处理人或管理员可加签/减签")
 	}
-	return act, inst, &notifySink{sender: act.operatorId}, nil
+	return act, inst, &notifySink{sender: act.operatorId, instanceId: inst.Id}, nil
 }
 
 // TaskAppend 加签: 以我的待办所在节点为锚, 追加必要审批人。
@@ -947,5 +979,5 @@ func (s *sFlow) loadAndValidateTask(ctx context.Context, act *taskAction) (
 	if node == nil {
 		return nil, nil, nil, nil, xerror.New(xerror.CodeBusinessError, "流程定义与任务不匹配 (节点缺失)")
 	}
-	return inst, def, node, &notifySink{sender: act.operatorId}, nil
+	return inst, def, node, &notifySink{sender: act.operatorId, instanceId: inst.Id}, nil
 }

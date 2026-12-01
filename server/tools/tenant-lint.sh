@@ -15,7 +15,7 @@ cd "$(dirname "$0")/.."
 FAIL=0
 hit() { FAIL=$((FAIL+1)); echo "✗ $1"; }
 
-# A 类隔离表清单 (与 internal/logic/ormfill/tenantorm.go tenantTables 对齐)
+# A 类隔离表清单 (与 internal/ormfill/tenantorm.go tenantTables 对齐)
 TABLES='sys_user|sys_org|sys_role|sys_role_org|sys_post|sys_user_post|sys_config|sys_file|sys_audit_log|sys_login_log|sys_job|sys_job_log|wf_definition|wf_instance|wf_task|wf_record|biz_leave|biz_message|ai_conversation|ai_chat_message|cms_category|cms_article'
 
 echo "== 1. 手写 DML 引用隔离表 (tx.Exec/.Exec(/DoExec(/.Raw() =="
@@ -25,7 +25,7 @@ while IFS=: read -r file line text; do
   hit "$file:$line 手写 DML 涉及隔离表: $text"
 done < <(grep -rnE '\.(Exec|Raw)\(|DoExec\(' \
   --include='*.go' internal/ api/ 2>/dev/null \
-  | grep -v 'internal/logic/ormfill/' | grep -v '_test.go' \
+  | grep -v 'internal/ormfill/' | grep -v '_test.go' \
   | grep -Ev '^\s*//' \
   | grep -E "$TABLES" | awk -F: '{print $1":"$2": "$3}')
 
@@ -44,7 +44,7 @@ while IFS=: read -r file line text; do
   hit "$file:$line 禁止手写 tenant_id 条件 (租户条件仅注入器管理): $text"
 done < <(grep -rnE 'Where\(["'"'"'`][^"'"'"'`]*tenant_id' \
   --include='*.go' internal/logic internal/controller 2>/dev/null \
-  | grep -v 'internal/logic/ormfill/' | grep -v '_test.go' \
+  | grep -v 'internal/ormfill/' | grep -v '_test.go' \
   | grep -v 'internal/logic/tenant/' \
   | grep -v 'consts.TenantPlatformId' \
   | awk -F: '{print $1":"$2": "$3}')

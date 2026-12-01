@@ -26,7 +26,7 @@ import (
 	offConfig "github.com/silenceper/wechat/v2/officialaccount/config"
 	"github.com/silenceper/wechat/v2/officialaccount/message"
 
-	"hinay.cn/admin/internal/logic/configx"
+	"hinay.cn/admin/internal/configx"
 	"hinay.cn/admin/internal/service"
 )
 

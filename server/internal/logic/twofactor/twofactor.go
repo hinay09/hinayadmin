@@ -20,8 +20,8 @@ import (
 	"github.com/pquerna/otp/totp"
 
 	v1 "hinay.cn/admin/api/auth/v1"
+	"hinay.cn/admin/internal/configx"
 	"hinay.cn/admin/internal/dao"
-	"hinay.cn/admin/internal/logic/configx"
 	"hinay.cn/admin/internal/model"
 	"hinay.cn/admin/internal/model/entity"
 	"hinay.cn/admin/internal/service"

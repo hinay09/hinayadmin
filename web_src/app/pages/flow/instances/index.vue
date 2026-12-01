@@ -189,6 +189,9 @@ onActivated(() => load())
       </el-form>
 
       <el-table v-loading="loading" :data="list" border stripe>
+        <template #empty>
+          <el-empty description="暂无流程实例" :image-size="88" />
+        </template>
         <el-table-column prop="id" label="ID" width="70" />
         <el-table-column prop="title" label="申请标题" min-width="170" show-overflow-tooltip />
         <el-table-column prop="flowName" label="流程" width="130" show-overflow-tooltip />

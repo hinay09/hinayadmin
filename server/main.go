@@ -5,7 +5,7 @@ import (
 	// database.*.type (可选项: ormfill/driver/{pgsql,sqlite,dm,mssql,oracle,clickhouse});
 	// 不要直接导入 contrib 驱动 (会绕过钩子, ormfill.Guard 将拒绝启动)。建表基线 init.sql
 	// 目前只有 MySQL 版, 其余库需自行转换。
-	_ "hinay.cn/admin/internal/logic/ormfill/driver/mysql"
+	_ "hinay.cn/admin/internal/ormfill/driver/mysql"
 
 	_ "hinay.cn/admin/internal/packed"
 

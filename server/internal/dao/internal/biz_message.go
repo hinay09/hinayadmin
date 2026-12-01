@@ -30,6 +30,8 @@ type BizMessageColumns struct {
 	SenderId    string // 发送人ID
 	TargetScope string // 系统通知范围:1=all,2=role,3=user;私信=0
 	ReceiverId  string // 私信接收者ID
+	RefType     string // 跳转引用类型:flow=审批流程; 空=无引用
+	RefId       string // 跳转引用ID(如流程实例ID)
 	Status      string // 状态:1=已发布,0=草稿
 	CreateId    string // 创建人ID(ORM自动填充)
 	UpdateId    string // 最后修改人ID(ORM自动填充)
@@ -49,6 +51,8 @@ var bizMessageColumns = BizMessageColumns{
 	SenderId:    "sender_id",
 	TargetScope: "target_scope",
 	ReceiverId:  "receiver_id",
+	RefType:     "ref_type",
+	RefId:       "ref_id",
 	Status:      "status",
 	CreateId:    "create_id",
 	UpdateId:    "update_id",

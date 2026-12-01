@@ -18,8 +18,8 @@ type SysJob struct {
 	Handler          any         // 处理器名称(需已注册)
 	CronExpr         any         // cron表达式(6位: 秒 分 时 日 月 周)
 	Params           any         // 任务参数(JSON, 可空)
+	ConcurrentPolicy any         // 并发策略:allow=各实例并行,skip=跨实例互斥(Redis锁,多副本部署推荐)
 	Status           any         // 状态:1=启动,0=暂停
-	ConcurrentPolicy any         // 并发策略
 	Remark           any         // 备注
 	CreateId         any         // 创建人ID(ORM自动填充)
 	UpdateId         any         // 最后修改人ID(ORM自动填充)

@@ -22,6 +22,9 @@ type (
 		// PrivateCreate 发送私信。
 		PrivateCreate(ctx context.Context, in *v1.MessagePrivateCreateReq) (res *v1.MessagePrivateCreateRes, err error)
 		// Delete 管理员软删除消息 (同时清理 target/read 关系)。
+		// 审计整改 (docs/multi-tenant.md §3.3): 原实现为 tx.Exec 手写 UPDATE —— 多租户
+		// 下该写法无安全注入点会被 DoExec fail-close 拒绝, 统一改走 dao 结构化软删
+		// (deleted_at 走 Data 字段, 注入器在 condition 追加租户限界)。
 		Delete(ctx context.Context, in *v1.MessageDeleteReq) (res *v1.MessageDeleteRes, err error)
 		// Inbox 我的收件箱分页。
 		Inbox(ctx context.Context, in *v1.MessageInboxReq) (res *v1.MessageInboxRes, err error)

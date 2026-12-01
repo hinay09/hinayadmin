@@ -1,17 +1,21 @@
 <script setup lang="ts">
 /**
  * 我的审批中心: 待我审批 / 我已审批 / 我发起的 / 抄送我的 四个视角。
- * 待办支持批量同意与停留时长展示 (超 48h 标红), 抄送支持未读筛选与批量已读。
+ * 待办支持行内快捷同意、服务端批量同意与停留时长展示 (超 48h 标红), 抄送支持未读筛选与批量已读。
+ * 待办/待阅角标与顶栏 TodoBell 共享 useTodoCount 单例, 本页操作后即时同步。
  */
-import { onActivated, onMounted, reactive, ref } from 'vue'
+import { computed, onActivated, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Bell, Check, Search, View, Refresh, RefreshLeft } from '@element-plus/icons-vue'
+import { Bell, Check, Search, Select, View, Refresh, RefreshLeft } from '@element-plus/icons-vue'
 import { useFlowApi, flowInstStatusMap, flowTaskStatusMap, type FlowInstanceItem } from '~/composables/useApi/flow'
+import { useTodoCount } from '~/composables/useTodoCount'
 
 definePageMeta({ title: '我的审批' })
 defineOptions({ name: 'flow-center' })
 
 const api = useFlowApi()
+// 与顶栏 TodoBell 共享同一份计数 (页面内操作后 refresh 即全局同步)
+const { todo: todoCount, cc: ccCount, refresh: refreshCounts } = useTodoCount()
 
 const scopes = [
   { key: 'todo', label: '待我审批' },
@@ -31,7 +35,6 @@ const query = reactive({
   page: 1,
   pageSize: 10,
 })
-const counts = reactive({ todo: 0, cc: 0 })
 const selected = ref<FlowInstanceItem[]>([])
 const batchRunning = ref(false)
 
@@ -51,13 +54,15 @@ async function load() {
   } finally { loading.value = false }
 }
 
-async function loadCounts() {
-  try {
-    const c = await api.taskCount()
-    counts.todo = c.todo
-    counts.cc = c.cc
-  } catch {}
-}
+// 各视角空态文案
+const emptyText = computed(() => {
+  switch (activeTab.value) {
+    case 'todo': return '暂无待我审批的任务, 辛苦啦'
+    case 'done': return '暂无已审批记录'
+    case 'mine': return '还没有发起过申请, 可到 流程定义 页发起'
+    default: return '暂无抄送给我的流程'
+  }
+})
 
 function switchTab() {
   query.page = 1
@@ -108,7 +113,7 @@ function isOverdue(s?: string | null): boolean {
   return t != null && Date.now() - t > 48 * 3600 * 1000
 }
 
-/* -------- 批量操作 (复用单条接口, 静默逐条调用后汇总结果) -------- */
+/* -------- 批量操作 -------- */
 
 function onSelectionChange(rows: FlowInstanceItem[]) { selected.value = rows }
 
@@ -135,6 +140,7 @@ function reportBatchResult(ok: number, fails: string[], action: string) {
   ElMessageBox.alert(html, `${action}结果`, { dangerouslyUseHTMLString: true, type: 'warning' })
 }
 
+// 批量同意走服务端批量接口 (一次请求, 逐条独立事务), 按返回的失败明细逐条提示
 async function handleBatchApprove() {
   const rows = selected.value.filter(r => r.taskId)
   if (!rows.length) return
@@ -146,22 +152,20 @@ async function handleBatchApprove() {
   }).catch(() => null)
   if (r === null) return
   const comment = (r.value || '').trim()
+  const titleByTask = new Map(rows.map(row => [row.taskId, row.title]))
   batchRunning.value = true
   let ok = 0
   const fails: string[] = []
   try {
-    for (const row of rows) {
-      try {
-        await api.taskApprove(row.taskId, comment, { silent: true })
-        ok++
-      } catch (e: any) {
-        fails.push(`「${row.title}」: ${e?.message || '失败'}`)
-      }
+    const res = await api.taskBatchApprove(rows.map(row => row.taskId), comment, { silent: true })
+    ok = res?.success || 0
+    for (const f of res?.failures || []) {
+      fails.push(`「${titleByTask.get(f.taskId) || `任务 ${f.taskId}`}」: ${f.error || '失败'}`)
     }
   } finally { batchRunning.value = false }
   reportBatchResult(ok, fails, '同意')
   load()
-  loadCounts()
+  refreshCounts()
 }
 
 async function handleBatchRead() {
@@ -185,10 +189,22 @@ async function handleBatchRead() {
   } finally { batchRunning.value = false }
   reportBatchResult(ok, fails, '标记已读')
   load()
-  loadCounts()
+  refreshCounts()
 }
 
 /* -------- 单条操作 -------- */
+
+// 待办行内快捷同意: 不必进详情页, 确认后直接通过 (需要填意见/驳回时仍走详情页)
+async function handleQuickApprove(row: FlowInstanceItem) {
+  if (!row.taskId) return
+  await ElMessageBox.confirm(`同意「${row.title}」?`, '快捷同意', { type: 'info', confirmButtonText: '同意' })
+  try {
+    await api.taskApprove(row.taskId, '', { silent: true })
+    ElMessage.success('已同意')
+    load()
+    refreshCounts()
+  } catch {}
+}
 
 async function handleCancel(row: FlowInstanceItem) {
   await ElMessageBox.confirm(`撤销「${row.title}」? 未处理的待办将全部作废。`, '撤销确认', { type: 'warning' })
@@ -196,7 +212,7 @@ async function handleCancel(row: FlowInstanceItem) {
     await api.instCancel(row.id)
     ElMessage.success('已撤销')
     load()
-    loadCounts()
+    refreshCounts()
   } catch {}
 }
 
@@ -206,7 +222,7 @@ async function handleRead(row: FlowInstanceItem) {
     await api.taskRead(row.taskId)
     ElMessage.success('已读')
     load()
-    loadCounts()
+    refreshCounts()
   } catch {}
 }
 
@@ -225,8 +241,8 @@ async function handleUrge(row: FlowInstanceItem) {
   } catch {}
 }
 
-onMounted(() => { load(); loadCounts() })
-onActivated(() => { load(); loadCounts() })
+onMounted(() => { load(); refreshCounts() })
+onActivated(() => { load(); refreshCounts() })
 </script>
 
 <template>
@@ -235,14 +251,14 @@ onActivated(() => { load(); loadCounts() })
       <el-tabs v-model="activeTab" @tab-change="switchTab">
         <el-tab-pane name="todo">
           <template #label>
-            待我审批<el-badge v-if="counts.todo" :value="counts.todo" style="margin-left:6px" />
+            待我审批<el-badge v-if="todoCount" :value="todoCount" style="margin-left:6px" />
           </template>
         </el-tab-pane>
         <el-tab-pane label="我已审批" name="done" />
         <el-tab-pane label="我发起的" name="mine" />
         <el-tab-pane name="ccme">
           <template #label>
-            抄送我的<el-badge v-if="counts.cc" :value="counts.cc" style="margin-left:6px" />
+            抄送我的<el-badge v-if="ccCount" :value="ccCount" style="margin-left:6px" />
           </template>
         </el-tab-pane>
       </el-tabs>
@@ -283,6 +299,9 @@ onActivated(() => { load(); loadCounts() })
 
       <el-table v-loading="loading" :data="list" border stripe
         :row-class-name="ccRowClass" @selection-change="onSelectionChange">
+        <template #empty>
+          <el-empty :description="emptyText" :image-size="88" />
+        </template>
         <el-table-column v-if="activeTab === 'todo' || activeTab === 'ccme'"
           type="selection" width="42" :selectable="ccSelectable" />
         <el-table-column prop="id" label="ID" width="70" />
@@ -318,8 +337,10 @@ onActivated(() => { load(); loadCounts() })
         <el-table-column label="操作" width="230" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" :icon="View" @click="gotoDetail(row.id)">
-              {{ activeTab === 'todo' ? '去审批' : activeTab === 'mine' && (row.status === 6 || row.status === 4) ? '重新提交' : '详情' }}
+              {{ activeTab === 'todo' ? '去审批' : activeTab === 'mine' && (row.status === 6 || row.status === 4 || row.status === 7) ? '重新提交' : '详情' }}
             </el-button>
+            <el-button v-if="activeTab === 'todo' && row.taskId" v-permission="'flow:task:handle'"
+              link type="success" :icon="Select" @click="handleQuickApprove(row)">同意</el-button>
             <el-button v-if="activeTab === 'mine' && (row.status === 1 || row.status === 6)" v-permission="'flow:instance:cancel'"
               link type="warning" :icon="RefreshLeft" @click="handleCancel(row)">撤销</el-button>
             <el-button v-if="activeTab === 'mine' && row.status === 1"

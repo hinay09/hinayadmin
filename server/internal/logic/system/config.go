@@ -10,9 +10,9 @@ import (
 	"github.com/gogf/gf/v2/os/gtime"
 
 	v1 "hinay.cn/admin/api/system/v1"
+	"hinay.cn/admin/internal/configx"
 	"hinay.cn/admin/internal/consts"
 	"hinay.cn/admin/internal/dao"
-	"hinay.cn/admin/internal/logic/configx"
 	"hinay.cn/admin/internal/model"
 	"hinay.cn/admin/internal/service"
 	"hinay.cn/admin/utility/contextx"

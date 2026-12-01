@@ -38,7 +38,7 @@
 ## 一点五、多租户 (multiTenant.enable 开启时) 的三条附加规约
 
 1. **业务表带 `tenant_id` 列** (BIGINT UNSIGNED NOT NULL DEFAULT 1, `KEY idx_tenant (tenant_id)`),
-   并在 `server/internal/logic/ormfill/tenantorm.go` 的 `tenantTables` 登记 (有审计列的同时在
+   并在 `server/internal/ormfill/tenantorm.go` 的 `tenantTables` 登记 (有审计列的同时在
    `ormfill.go` 的 `fillTables` 登记) —— 行级隔离由驱动层注入, 业务代码零改动;
 2. **唯一键必须租户化**: 组合唯一键一律 `(tenant_id, col)`; 业务单号若将来引入,
    单号须含租户短码或按租户独立序列 (防跨租户业务量枚举);
@@ -81,7 +81,7 @@ gf gen dao -t biz_xxx           # 生成 dao/entity/do (internal/ 下 4 个文�
 ```
 
 **接线两处** (漏了必炸):
-- `internal/logic/ormfill/ormfill.go` 的 `fillTables` 加表名 (有审计列的必须加, 否则 create_id 恒 0);
+- `internal/ormfill/ormfill.go` 的 `fillTables` 加表名 (有审计列的必须加, 否则 create_id 恒 0);
 - `internal/logic/logic.go` 加 `_ "hinay.cn/admin/internal/logic/<mod>"`。
 
 ## 三、第 2 步: 建流程定义 (flow_key 是绑定键)

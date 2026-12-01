@@ -21,7 +21,7 @@ import (
 	"strings"
 	"time"
 
-	"hinay.cn/admin/internal/logic/configx"
+	"hinay.cn/admin/internal/configx"
 )
 
 // readRandom 可注入的随机源 (测试替换用), 默认 crypto/rand。

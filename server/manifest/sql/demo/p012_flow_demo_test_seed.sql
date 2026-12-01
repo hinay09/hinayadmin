@@ -84,8 +84,9 @@ INSERT IGNORE INTO `casbin_rule` (`ptype`,`v0`,`v1`,`v2`,`v3`,`v4`,`v5`) VALUES
   ('p', '910001', '/api/v1/flow/instances/{id}/withdraw',   'POST', '', '', ''),
   ('p', '910001', '/api/v1/flow/instances/{id}/resubmit',  'POST', '', '', ''),
   ('p', '910001', '/api/v1/flow/instances/{id}/urge',      'POST', '', '', ''),
-  -- p: API —— 审批任务 (同意/驳回/转办/委派/委派处理/加签/减签/抄送已读/数量)
+  -- p: API —— 审批任务 (同意/批量同意/驳回/转办/委派/委派处理/加签/减签/抄送已读/数量)
   ('p', '910001', '/api/v1/flow/tasks/{id}/approve',  'POST', '', '', ''),
+  ('p', '910001', '/api/v1/flow/tasks/batch-approve', 'POST', '', '', ''),
   ('p', '910001', '/api/v1/flow/tasks/{id}/reject',   'POST', '', '', ''),
   ('p', '910001', '/api/v1/flow/tasks/{id}/transfer', 'POST', '', '', ''),
   ('p', '910001', '/api/v1/flow/tasks/{id}/delegate',        'POST', '', '', ''),

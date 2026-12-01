@@ -12,8 +12,8 @@ import (
 	"github.com/mojocn/base64Captcha"
 
 	v1 "hinay.cn/admin/api/auth/v1"
+	"hinay.cn/admin/internal/configx"
 	"hinay.cn/admin/internal/consts"
-	"hinay.cn/admin/internal/logic/configx"
 	"hinay.cn/admin/utility/xerror"
 )
 

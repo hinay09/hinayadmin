@@ -21,6 +21,8 @@ type BizMessage struct {
 	SenderId    any         // 发送人ID
 	TargetScope any         // 系统通知范围:1=all,2=role,3=user;私信=0
 	ReceiverId  any         // 私信接收者ID
+	RefType     any         // 跳转引用类型:flow=审批流程; 空=无引用
+	RefId       any         // 跳转引用ID(如流程实例ID)
 	Status      any         // 状态:1=已发布,0=草稿
 	CreateId    any         // 创建人ID(ORM自动填充)
 	UpdateId    any         // 最后修改人ID(ORM自动填充)

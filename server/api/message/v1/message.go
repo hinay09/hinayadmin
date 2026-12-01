@@ -66,6 +66,8 @@ type MessageSystemCreateReq struct {
 	Status      int      `json:"status"      d:"1"`
 	TargetScope int      `json:"targetScope" v:"required|in:1,2,3#请选择发布范围|范围取值仅能为 1/2/3"`
 	TargetIds   []uint64 `json:"targetIds"   dc:"指定角色或用户的ID集合, 范围=1时可空"`
+	RefType     string   `json:"refType"     dc:"跳转引用类型: flow=审批流程; 不传=无引用 (流程引擎内部调用使用)"`
+	RefId       uint64   `json:"refId"       dc:"跳转引用ID(如流程实例ID)"`
 }
 
 // MessageSystemCreateRes 响应。
