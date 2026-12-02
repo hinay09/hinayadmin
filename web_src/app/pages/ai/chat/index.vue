@@ -793,7 +793,7 @@ onMounted(async () => {
 }
 /* 行内代码 */
 .markdown-body :deep(code) {
-  background-color: rgba(0, 0, 0, 0.06);
+  background-color: var(--el-fill-color);
   border-radius: 4px;
   padding: 2px 6px;
   font-size: 13px;
@@ -814,7 +814,7 @@ onMounted(async () => {
   background: var(--el-fill-color-lighter);
   padding: 8px 14px;
   margin: 12px 0;
-  color: #595959;
+  color: var(--el-text-color-regular);
   border-radius: 0 6px 6px 0;
 }
 /* 表格 */

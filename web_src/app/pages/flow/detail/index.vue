@@ -775,13 +775,13 @@ onMounted(async () => {
   padding: 22px 24px;
   border-radius: 8px;
   color: #fff;
-  background: linear-gradient(120deg, var(--el-color-primary), #337ecc);
+  background: linear-gradient(120deg, var(--el-color-primary), var(--el-color-primary-dark-2));
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.08);
 }
-.fd-hero--ok { background: linear-gradient(120deg, var(--el-color-success), #529b2e); }
-.fd-hero--back { background: linear-gradient(120deg, var(--el-color-danger), #c45656); }
-.fd-hero--stop { background: linear-gradient(120deg, var(--el-color-warning), #b88230); }
-.fd-hero--off { background: linear-gradient(120deg, var(--el-text-color-secondary), #73767a); }
+.fd-hero--ok { background: linear-gradient(120deg, var(--el-color-success), var(--el-color-success-dark-2)); }
+.fd-hero--back { background: linear-gradient(120deg, var(--el-color-danger), var(--el-color-danger-dark-2)); }
+.fd-hero--stop { background: linear-gradient(120deg, var(--el-color-warning), var(--el-color-warning-dark-2)); }
+.fd-hero--off { background: linear-gradient(120deg, var(--el-text-color-secondary), var(--el-text-color-placeholder)); }
 .fd-hero__main {
   display: flex;
   align-items: center;

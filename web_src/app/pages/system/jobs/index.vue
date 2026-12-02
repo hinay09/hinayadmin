@@ -297,10 +297,14 @@ onMounted(async () => {
                 <el-icon class="cron-help-icon"><QuestionFilled /></el-icon>
               </template>
               <table class="cron-legend">
-                <tr><th>位置</th><th>字段</th><th>允许值</th></tr>
-                <tr v-for="r in cronLegend" :key="r.pos">
-                  <td>{{ r.pos }}</td><td>{{ r.field }}</td><td>{{ r.range }}</td>
-                </tr>
+                <thead>
+                  <tr><th>位置</th><th>字段</th><th>允许值</th></tr>
+                </thead>
+                <tbody>
+                  <tr v-for="r in cronLegend" :key="r.pos">
+                    <td>{{ r.pos }}</td><td>{{ r.field }}</td><td>{{ r.range }}</td>
+                  </tr>
+                </tbody>
               </table>
               <div class="cron-sym">
                 <code>*</code> 任意值 <code>,</code> 枚举 <code>-</code> 范围 <code>/</code> 步进(起始/间隔);
