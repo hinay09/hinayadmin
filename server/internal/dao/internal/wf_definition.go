@@ -30,6 +30,8 @@ type WfDefinitionColumns struct {
 	Version   string // 版本号=发布次数,0=未发布过
 	Status    string // 状态:0=草稿,1=已发布,2=已停用
 	Remark    string // 备注
+	Category  string // 流程分类(自由文本分组, 如 人事/财务/行政; 空=未分类)
+	Icon      string // 发起入口图标(Element Plus 图标组件名, 空=默认)
 	CreateId  string // 创建人ID(ORM自动填充)
 	UpdateId  string // 最后修改人ID(ORM自动填充)
 	CreatedAt string // 创建时间
@@ -48,6 +50,8 @@ var wfDefinitionColumns = WfDefinitionColumns{
 	Version:   "version",
 	Status:    "status",
 	Remark:    "remark",
+	Category:  "category",
+	Icon:      "icon",
 	CreateId:  "create_id",
 	UpdateId:  "update_id",
 	CreatedAt: "created_at",

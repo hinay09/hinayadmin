@@ -3,13 +3,17 @@
  * 流程设计器 (钉钉式画布): 发起人 → 审批/抄送/条件分支 → 流程结束。
  * 画布纯浅灰底; 节点间为带箭头虚线, "+"气泡就地加节点 (FlowNode 内 el-popover);
  * 配置抽屉带彩色图标头部与头部删除; 缩放工具条在左下角 (含适应画布)。
+ * 发起人胶囊可点击配置"发起权限" (全员/指定成员/指定角色); 审批节点支持"发起人自审自动通过"。
  * 通过 provide('flowDesigner') 向递归子组件提供操作上下文, 就地修改 modelValue 树。
  */
 import { computed, nextTick, provide, ref } from 'vue'
 import { ElMessageBox } from 'element-plus'
-import { Avatar, Bell, CircleCheckFilled, Delete, FullScreen, Plus, Share, User, ZoomIn, ZoomOut } from '@element-plus/icons-vue'
+import { Avatar, Bell, CircleCheckFilled, Delete, EditPen, FullScreen, Plus, Share, User, ZoomIn, ZoomOut } from '@element-plus/icons-vue'
 import FlowNode from './FlowNode.vue'
-import type { FlowBranch, FlowNode as FNode, FlowRoleOption, FlowUserOption, FlowPostOption, FlowFormField } from '~/composables/useApi/flow'
+import {
+  flowStartScopeOptions,
+  type FlowBranch, type FlowNode as FNode, type FlowRoleOption, type FlowUserOption, type FlowPostOption, type FlowFormField,
+} from '~/composables/useApi/flow'
 
 const props = defineProps<{
   modelValue: FNode
@@ -130,6 +134,7 @@ function nodeDesc(node: FNode): string {
     default: who = '未设置'
   }
   if (node.type === 'approver' && node.signType === 'all') who += ' (会签)'
+  if (node.type === 'approver' && node.autoPass === 'initiator') who += ' · 发起人自审自动通过'
   // 超时配置摘要: 卡片上一眼可见期限与策略
   if (node.type === 'approver' && (node.timeoutHours || 0) > 0) {
     const act = node.timeoutAction === 'transfer' ? '超时转办'
@@ -152,7 +157,8 @@ const approverTypeOptions = [
   { label: '部门主管', value: 'superior' },
   { label: '发起人本人', value: 'initiator' },
 ]
-const ccTypeOptions = approverTypeOptions.filter(o => o.value !== 'selfSelect')
+// 抄送同样支持"发起人自选" (发起时与自选审批人一并选择), 与后端 resolve 口径一致
+const ccTypeOptions = approverTypeOptions
 function openNodeCfg(node: FNode, holder?: any) {
   // 超时配置归一 (存量节点无这些字段): 期限 0=不限, 策略默认提醒
   if (node.type === 'approver') {
@@ -227,6 +233,28 @@ function fieldOptionsOf(key: string): string[] {
   return f?.type === 'select' ? (f.options || []) : []
 }
 
+// ---------------- 发起权限 (start 节点: 谁可以发起该流程) ----------------
+const startCfgVisible = ref(false)
+/** 根节点 (start), 发起权限配置就存在它身上 */
+const startNode = computed(() => props.modelValue)
+
+function openStartCfg() {
+  // 归一存量流程 (无该字段 = 全员可发起)
+  const root = startNode.value
+  if (!root.startScope) root.startScope = 'all'
+  if (!root.startIds) root.startIds = []
+  startCfgVisible.value = true
+}
+/** 发起权限摘要 (展示在发起人胶囊上) */
+const startScopeText = computed(() => {
+  const r = startNode.value
+  if (!r.startScope || r.startScope === 'all') return '全员可发起'
+  const names = (r.startIds || []).map(id => (r.startScope === 'role' ? roleMap.value[id] : userMap.value[id]) || `#${id}`)
+  if (!names.length) return r.startScope === 'role' ? '未选择角色' : '未选择成员'
+  const label = names.join('、')
+  return label.length > 18 ? `${label.slice(0, 18)}…` : label
+})
+
 provide('flowDesigner', { insertNode, removeNode, removeBranch, addBranch, openNodeCfg, openBranchCfg, nodeDesc })
 </script>
 
@@ -234,10 +262,15 @@ provide('flowDesigner', { insertNode, removeNode, removeBranch, addBranch, openN
   <div class="flow-designer">
     <div ref="scrollerRef" class="fdz-scroller">
       <div ref="canvasRef" class="fdz-canvas" :style="{ zoom }">
-        <div class="fdz-pill start">
-          <el-icon :size="15"><Avatar /></el-icon>
-          <span>发起人</span>
-        </div>
+        <!-- 发起人胶囊: 点击配置发起权限 (全员/指定成员/指定角色) -->
+        <el-tooltip content="点击配置谁可以发起该流程" placement="top">
+          <div class="fdz-pill start is-clickable" @click="openStartCfg">
+            <el-icon :size="15"><Avatar /></el-icon>
+            <span>发起人</span>
+            <span class="fdz-pill__scope">{{ startScopeText }}</span>
+            <el-icon :size="12" class="fdz-pill__edit"><EditPen /></el-icon>
+          </div>
+        </el-tooltip>
         <FlowNode :node="modelValue?.child ?? null" :holder="modelValue" />
         <div class="fdz-pill end">
           <el-icon :size="15"><CircleCheckFilled /></el-icon>
@@ -288,6 +321,16 @@ provide('flowDesigner', { insertNode, removeNode, removeBranch, addBranch, openN
             <el-radio value="all">会签 (全部通过)</el-radio>
           </el-radio-group>
         </el-form-item>
+        <!-- 发起人自审: 审批人是发起人本人时免审, 避免流程卡在自己手里 -->
+        <el-form-item v-if="cfgNode.type === 'approver'" label="发起人自审">
+          <el-switch :model-value="cfgNode.autoPass === 'initiator'"
+            @update:model-value="(v: any) => { cfgNode!.autoPass = v ? 'initiator' : '' }" />
+          <span class="fdz-tip-inline">本人自动通过</span>
+        </el-form-item>
+        <div v-if="cfgNode.type === 'approver' && cfgNode.autoPass === 'initiator'" class="fdz-tip">
+          解析出的审批人若包含发起人本人, 本人那一票被剔除并记一条"自动通过"流转;
+          剔除后节点已无人审批则整节点自动通过, 继续往后走。
+        </div>
         <!-- 超时处理: 期限物化到任务行, 由定时任务 flow.timeoutScan 扫描 -->
         <template v-if="cfgNode.type === 'approver'">
           <el-divider content-position="left">超时处理</el-divider>
@@ -314,6 +357,44 @@ provide('flowDesigner', { insertNode, removeNode, removeBranch, addBranch, openN
         </template>
         <div v-if="cfgNode.approverType === 'superior'" class="fdz-tip">
           从发起人所在组织起逐级向上查找挂「主管岗」的用户 (跳过发起人自己), 到根仍无则发起失败并提示。
+        </div>
+      </el-form>
+    </el-drawer>
+
+    <!-- 发起权限配置 (start 节点) -->
+    <el-drawer v-model="startCfgVisible" size="440px" append-to-body class="fdz-drawer">
+      <template #header>
+        <div class="fdz-dhead">
+          <span class="fdz-dico approver"><el-icon :size="17"><Avatar /></el-icon></span>
+          <span class="fdz-dtitle">发起权限</span>
+        </div>
+      </template>
+      <el-form label-width="90px">
+        <el-form-item label="可发起人">
+          <el-radio-group v-model="startNode.startScope" @change="startNode.startIds = []">
+            <el-radio v-for="o in flowStartScopeOptions" :key="o.value" :value="o.value">{{ o.label }}</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item v-if="startNode.startScope === 'user'" label="指定成员" required>
+          <el-select v-model="startNode.startIds" multiple filterable collapse-tags collapse-tags-tooltip
+            placeholder="选择可发起该流程的成员" style="width:100%">
+            <el-option v-for="u in users" :key="u.id" :value="u.id" :label="u.nickname || u.username">
+              <div class="fdz-opt">
+                <span>{{ u.nickname || u.username }}</span>
+                <span v-if="u.orgName" class="fdz-opt-sub">{{ u.orgName }}</span>
+              </div>
+            </el-option>
+          </el-select>
+        </el-form-item>
+        <el-form-item v-if="startNode.startScope === 'role'" label="指定角色" required>
+          <el-select v-model="startNode.startIds" multiple filterable collapse-tags collapse-tags-tooltip
+            placeholder="选择可发起该流程的角色" style="width:100%">
+            <el-option v-for="r in roles" :key="r.id" :value="r.id" :label="r.name" />
+          </el-select>
+        </el-form-item>
+        <div class="fdz-tip">
+          发起权限只约束审批中心 / 流程定义页的人工发起; 业务单据 (如请假申请) 走业务页面发起, 不受此限制。
+          选择"指定成员/角色"后至少选一个对象, 发布时会校验; 不在范围内的成员看不到也发起不了该流程。
         </div>
       </el-form>
     </el-drawer>
@@ -420,6 +501,25 @@ provide('flowDesigner', { insertNode, removeNode, removeBranch, addBranch, openN
   background: var(--el-color-primary-light-9);
   border: 1px solid var(--el-color-primary-light-7);
 }
+.fdz-pill.start.is-clickable {
+  cursor: pointer;
+  transition: box-shadow .15s;
+}
+.fdz-pill.start.is-clickable:hover {
+  box-shadow: 0 0 0 3px var(--el-color-primary-light-8);
+}
+.fdz-pill__scope {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 400;
+  opacity: 0.85;
+}
+.fdz-pill__scope + .fdz-pill__edit {
+  flex: none;
+  opacity: 0.6;
+}
 .fdz-pill.end {
   color: var(--el-text-color-secondary);
   background: var(--el-fill-color-light);
@@ -457,6 +557,16 @@ provide('flowDesigner', { insertNode, removeNode, removeBranch, addBranch, openN
   white-space: nowrap;
 }
 
+/* 选人下拉项: 姓名 + 部门 */
+.fdz-opt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.fdz-opt-sub {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
 .fdz-cond-row {
   display: flex;
   align-items: center;

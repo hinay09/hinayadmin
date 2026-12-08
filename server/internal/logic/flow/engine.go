@@ -59,6 +59,34 @@ func advanceFlow(ctx context.Context, tx gdb.TX, def *entity.WfDefinition, inst 
 			if err != nil {
 				return err
 			}
+			// 自动通过规则「审批人为发起人本人」: 发起人无需自审, 其票被剔除并记一条系统流转;
+			// 剔除后节点无人则整节点自动通过, 继续推进 (免自审流程不再卡在自己手里)。
+			if cur.AutoPass == autoPassInitiator {
+				kept := make([]approverUser, 0, len(users))
+				selfNames := make([]string, 0, 1)
+				for _, u := range users {
+					if u.Id == inst.StartUserId {
+						selfNames = append(selfNames, u.Name)
+						continue
+					}
+					kept = append(kept, u)
+				}
+				if len(selfNames) > 0 {
+					note := "审批人为发起人本人, 无需自审, 系统自动通过"
+					if len(kept) > 0 {
+						note += " (" + joinNames(selfNames) + ")"
+					}
+					if err = writeRecord(ctx, tx, inst.Id, 0, cur.Id, cur.Name,
+						"autoApprove", 0, "系统", note); err != nil {
+						return err
+					}
+				}
+				if len(kept) == 0 {
+					cur = cur.Child
+					continue
+				}
+				users = kept
+			}
 			signType := taskSignAny
 			if cur.SignType == "all" {
 				signType = taskSignAll
@@ -78,6 +106,7 @@ func advanceFlow(ctx context.Context, tx gdb.TX, def *entity.WfDefinition, inst 
 					"assignee_id":   u.Id,
 					"assignee_name": u.Name,
 					"status":        taskStatusPending,
+					"receive_time":  gtime.Now(),
 				}
 				if dueVal != nil {
 					data["due_time"] = dueVal

@@ -10,9 +10,17 @@ import type { FlowNode as FNode, FlowNodeState } from '~/composables/useApi/flow
 
 defineOptions({ name: 'FlowDiagramNode' })
 
-const props = defineProps<{ node: FNode | null, states?: Record<string, FlowNodeState> }>()
+const props = defineProps<{
+  node: FNode | null
+  states?: Record<string, FlowNodeState>
+  /** 节点规则文案 {nodeId: text}: 尚无运行状态的节点显示"谁来审" (发起前预览 / 详情"之后谁来审") */
+  preview?: Record<string, string>
+}>()
 
 function stOf(n: FNode): FlowNodeState | undefined { return props.states?.[n.id] }
+
+/** 未到达节点的规则文案 (无运行状态时才显示; 运行中的节点仍显示实际处理人) */
+function previewText(n: FNode): string { return props.preview?.[n.id] || '' }
 
 /** 分支是否被命中: 分支链上任一节点有运行状态 */
 function branchActive(br: { child?: FNode | null }): boolean {
@@ -53,7 +61,7 @@ function stateTag(n: FNode) {
 
     <!-- 审批 / 抄送节点卡片 (钉钉式) -->
     <div v-if="node.type === 'approver' || node.type === 'cc'"
-      class="fdg-card" :class="[node.type, `is-${stOf(node)?.state || 'none'}`]">
+      class="fdg-card" :class="[node.type, `is-${stOf(node)?.state || 'none'}`, { 'has-preview': !!previewText(node) }]">
       <div class="fdg-card-head">
         <span class="fdg-card-ico">
           <el-icon :size="14"><User v-if="node.type === 'approver'" /><Bell v-else /></el-icon>
@@ -66,6 +74,7 @@ function stateTag(n: FNode) {
       <div v-if="stOf(node)" class="fdg-card-desc">
         {{ stOf(node)!.users.join('、') }}<template v-if="stOf(node)!.time"> · {{ stOf(node)!.time }}</template>
       </div>
+      <div v-else-if="previewText(node)" class="fdg-card-desc is-preview" :title="previewText(node)">{{ previewText(node) }}</div>
       <div v-else class="fdg-card-desc is-empty">未经过</div>
     </div>
 
@@ -76,12 +85,12 @@ function stateTag(n: FNode) {
           <div class="fdg-chip" :class="{ active: branchActive(br) }">
             {{ br.name }}<em v-if="br.isDefault">默认</em>
           </div>
-          <FlowDiagramNode :node="br.child ?? null" :states="states" />
+          <FlowDiagramNode :node="br.child ?? null" :states="states" :preview="preview" />
         </div>
       </div>
     </div>
 
-    <FlowDiagramNode :node="node.child ?? null" :states="states" />
+    <FlowDiagramNode :node="node.child ?? null" :states="states" :preview="preview" />
   </template>
 
   <!-- 链尾: 连接到终点 -->
@@ -131,6 +140,19 @@ function stateTag(n: FNode) {
   border-style: dashed;
   opacity: 0.6;
   box-shadow: none;
+}
+/* 带规则文案的未到达节点 (预览/详情"之后谁来审"): 保持实线与不透明, 文案最多两行 */
+.fdg-card.is-none.has-preview {
+  border-style: solid;
+  opacity: 1;
+  box-shadow: var(--el-box-shadow-lighter);
+}
+.fdg-card-desc.is-preview {
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  line-height: 1.45;
 }
 .fdg-card-head {
   display: flex;

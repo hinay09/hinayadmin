@@ -35,7 +35,7 @@ func StartForBiz(ctx context.Context, flowKey, title string, formData map[string
 		return 0, xerror.New(xerror.CodeParamInvalid, "发起人不存在或已禁用")
 	}
 	inst, notify, err := startInstanceTx(ctx, def, title, formData, selfSelects,
-		initiatorId, pickName(u.Nickname, u.Username), bizId)
+		initiatorId, pickName(u.Nickname, u.Username), bizId, 0)
 	if err != nil {
 		return 0, err
 	}

@@ -21,6 +21,8 @@ type WfDefinition struct {
 	Version   any         // 版本号=发布次数,0=未发布过
 	Status    any         // 状态:0=草稿,1=已发布,2=已停用
 	Remark    any         // 备注
+	Category  any         // 流程分类(自由文本分组, 如 人事/财务/行政; 空=未分类)
+	Icon      any         // 发起入口图标(Element Plus 图标组件名, 空=默认)
 	CreateId  any         // 创建人ID(ORM自动填充)
 	UpdateId  any         // 最后修改人ID(ORM自动填充)
 	CreatedAt *gtime.Time // 创建时间

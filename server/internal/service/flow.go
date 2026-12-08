@@ -13,9 +13,13 @@ import (
 
 type (
 	IFlow interface {
+		// InstanceComment 评论: 不改变流程走向, 仅在流转记录追加一条评论 (时间线可见),
+		// 并通知发起人与当前待办审批人。可评论人见 canCommentOn。
+		InstanceComment(ctx context.Context, in *v1.FlowInstanceCommentReq) (res *v1.FlowInstanceCommentRes, err error)
 		// DefinitionList 流程定义分页列表。
 		DefinitionList(ctx context.Context, in *v1.FlowDefinitionListReq) (res *v1.FlowDefinitionListRes, err error)
-		// DefinitionUsable 可发起的流程: 每个 flow_key 取最新已发布且未停用版本。
+		// DefinitionUsable 可发起的流程: 每个 flow_key 取最新已发布且未停用版本,
+		// 且当前用户在其发起权限范围内 (管理员不受范围限制) —— 发起弹窗只列出"我能发起"的流程。
 		DefinitionUsable(ctx context.Context, in *v1.FlowDefinitionUsableReq) (res *v1.FlowDefinitionUsableRes, err error)
 		// DefinitionDetail 定义详情。
 		DefinitionDetail(ctx context.Context, in *v1.FlowDefinitionDetailReq) (res *v1.FlowDefinitionDetailRes, err error)
@@ -32,9 +36,14 @@ type (
 		DefinitionDisable(ctx context.Context, in *v1.FlowDefinitionDisableReq) (res *v1.FlowDefinitionDisableRes, err error)
 		// DesignerOptions 设计器选项: 启用用户 + 启用角色。
 		DesignerOptions(ctx context.Context, in *v1.FlowDesignerOptionsReq) (res *v1.FlowDesignerOptionsRes, err error)
+		// InstanceDraftSave 保存草稿: 不校验表单必填、不落任务。in.Id=0 新建, >0 覆盖本人未提交草稿
+		// (同一弹窗内反复保存复用同一行, 不堆积)。
+		InstanceDraftSave(ctx context.Context, in *v1.FlowInstanceDraftSaveReq) (res *v1.FlowInstanceDraftSaveRes, err error)
+		// InstanceDraftDelete 删除草稿: 仅本人草稿 (管理员可清理任意草稿); 已提交的实例不走此入口。
+		InstanceDraftDelete(ctx context.Context, in *v1.FlowInstanceDraftDeleteReq) (res *v1.FlowInstanceDraftDeleteRes, err error)
 		// InstanceStart 发起流程: 校验定义/表单 → 建实例(携带表单/节点树快照) → 从发起节点推进。
 		InstanceStart(ctx context.Context, in *v1.FlowInstanceStartReq) (res *v1.FlowInstanceStartRes, err error)
-		// InstanceList 实例列表 (todo/done/mine/ccme 四视角 + all 管理员全局视角)。
+		// InstanceList 实例列表 (todo/done/mine/ccme/draft 个人视角 + all 管理员全局视角)。
 		InstanceList(ctx context.Context, in *v1.FlowInstanceListReq) (res *v1.FlowInstanceListRes, err error)
 		// InstanceDetail 实例详情: 表单/节点树取实例快照 (存量旧数据兜底定义行) + 任务 + 时间线。
 		InstanceDetail(ctx context.Context, in *v1.FlowInstanceDetailReq) (res *v1.FlowInstanceDetailRes, err error)
@@ -51,8 +60,20 @@ type (
 		InstanceResubmit(ctx context.Context, in *v1.FlowInstanceResubmitReq) (res *v1.FlowInstanceResubmitRes, err error)
 		// InstanceTerminate 管理员终止流程: 运行中实例立即结束, 待办作废、原同意置已失效。
 		InstanceTerminate(ctx context.Context, in *v1.FlowInstanceTerminateReq) (res *v1.FlowInstanceTerminateRes, err error)
-		// InstanceUrge 发起人催办: 通知实例当前全部待办审批人 (同实例 10 分钟内限一次)。
+		// InstanceUrge 催办: 通知实例当前全部待办审批人 (同实例 10 分钟内限一次)。
+		// 发起人可催办自己的流程; 管理员可对任意运行中流程催办 (流程推进受阻时的干预手段)。
 		InstanceUrge(ctx context.Context, in *v1.FlowInstanceUrgeReq) (res *v1.FlowInstanceUrgeRes, err error)
+		// DefinitionPreview 流程预览: 按节点树顺序平铺审批/抄送节点 (条件分支内的节点也包含),
+		// 审批人规则按**当前登录用户**解析成文案 —— 部门主管解析为具体人、指定成员显示昵称、
+		// 发起人自选提示待选择, 让用户发起前就知道"提交后谁来审"。
+		// 管理员可预览任意定义; 普通用户仅可预览自己有权发起的已发布流程。
+		DefinitionPreview(ctx context.Context, in *v1.FlowDefinitionPreviewReq) (res *v1.FlowDefinitionPreviewRes, err error)
+		// StatsOverview 流程概览: scope=mine 为当前用户视角 (待办/抄送/已办/我发起的),
+		// scope=all 为管理员全局视角 (在 mine 基础上叠加全局计数)。
+		StatsOverview(ctx context.Context, in *v1.FlowStatsOverviewReq) (res *v1.FlowStatsOverviewRes, err error)
+		// InstanceExport 实例导出 (xlsx): 过滤条件与列表一致, 不分页, 上限 exportMaxRows 行。
+		// todo/done/ccme 视角带"我的"列 (处理结果/意见/处理时间), mine/all 视角为通用列。
+		InstanceExport(ctx context.Context, in *v1.FlowInstanceExportReq) (res *v1.FlowInstanceExportRes, err error)
 		// TaskApprove 同意: 或签首签即过节点, 会签须全部同意后过节点并推进。
 		// 事务内核 approveInTx 与超时自动通过 (timeoutScan) 共用; 单条路径抽成 approveOne 供批量复用。
 		TaskApprove(ctx context.Context, in *v1.FlowTaskApproveReq) (res *v1.FlowTaskApproveRes, err error)
@@ -65,8 +86,12 @@ type (
 		// targetNodeId 非空时退回到该**已审批节点**重新处理 (实例保持运行, 从该节点起依次重审)。
 		// 或签/会签语义一致: 会签任一成员驳回即该节点驳回, 走同一条驳回路径。
 		TaskReject(ctx context.Context, in *v1.FlowTaskRejectReq) (res *v1.FlowTaskRejectRes, err error)
-		// TaskTransfer 转办: 将我的待办审批任务转给指定人处理。
-		// 原任务置已转出 (状态4), 目标人生成同节点新待办; 会签同伴不受影响。
+		// TaskTransfer 转办 / 管理员改派: 把一个待办审批任务转给指定人处理。
+		//   - 处理人本人操作 = 转办: 原任务置已转出 (状态4), 目标人生成同节点新待办; 会签同伴不受影响。
+		//   - 管理员操作他人任务 = 改派 (审批人请假/离职等场景的干预手段): 语义同转办,
+		//     另行通知原处理人"你的待办已被改派, 无需再处理", 流转记录标注"管理员改派"。
+		//
+		// 两种情况办理期限均不重置 (换人办事, 节点期限不变)。
 		TaskTransfer(ctx context.Context, in *v1.FlowTaskTransferReq) (res *v1.FlowTaskTransferRes, err error)
 		// TaskDelegate 委派: 将我的待办交给被委托人先行处理 (代办后回到我终审)。
 		// 与转办的区别: 转办后原审批人出局; 委派后原任务置已委派(状态7)挂起,
@@ -88,6 +113,8 @@ type (
 		TaskReduce(ctx context.Context, in *v1.FlowTaskReduceReq) (res *v1.FlowTaskReduceRes, err error)
 		// TaskRead 抄送已读。
 		TaskRead(ctx context.Context, in *v1.FlowTaskReadReq) (res *v1.FlowTaskReadRes, err error)
+		// TaskReadAll 抄送全部已读: 当前用户名下全部未读抄送一次标记 (角标/列表同步清零), 返回本次标记条数。
+		TaskReadAll(ctx context.Context, in *v1.FlowTaskReadAllReq) (res *v1.FlowTaskReadAllRes, err error)
 		// TaskCount 我的待办/待阅数量。
 		TaskCount(ctx context.Context, in *v1.FlowTaskCountReq) (res *v1.FlowTaskCountRes, err error)
 	}

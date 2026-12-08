@@ -286,16 +286,26 @@ func rejectToNode(ctx context.Context, inst *entity.WfInstance, act *taskAction,
 	})
 }
 
-// TaskTransfer 转办: 将我的待办审批任务转给指定人处理。
-// 原任务置已转出 (状态4), 目标人生成同节点新待办; 会签同伴不受影响。
+// TaskTransfer 转办 / 管理员改派: 把一个待办审批任务转给指定人处理。
+//   - 处理人本人操作 = 转办: 原任务置已转出 (状态4), 目标人生成同节点新待办; 会签同伴不受影响。
+//   - 管理员操作他人任务 = 改派 (审批人请假/离职等场景的干预手段): 语义同转办,
+//     另行通知原处理人"你的待办已被改派, 无需再处理", 流转记录标注"管理员改派"。
+//
+// 两种情况办理期限均不重置 (换人办事, 节点期限不变)。
 func (s *sFlow) TaskTransfer(ctx context.Context, in *v1.FlowTaskTransferReq) (res *v1.FlowTaskTransferRes, err error) {
-	act := &taskAction{taskId: in.Id, comment: in.Comment}
-	inst, _, _, notify, err := s.loadAndValidateTask(ctx, act)
+	// 锚点校验: 待办审批任务 + 运行中实例, 处理人本人或管理员均可
+	act, inst, notify, err := s.loadAnchorTask(ctx, in.Id)
 	if err != nil {
 		return nil, err
 	}
-	if in.TargetUserId == act.operatorId {
-		return nil, xerror.New(xerror.CodeParamInvalid, "不能转办给自己")
+	act.comment = in.Comment
+	byAdmin := act.task.AssigneeId != act.operatorId
+	// 被委派的代办任务不支持转办/改派: 其处理结果须回到原审批人终审, 换人会破坏委派回归链
+	if act.task.DelegateFromId > 0 {
+		return nil, xerror.New(xerror.CodeParamInvalid, "被委派的代办任务不能转办, 请联系原审批人重新委派")
+	}
+	if in.TargetUserId == act.task.AssigneeId {
+		return nil, xerror.New(xerror.CodeParamInvalid, "对方已是该任务的处理人")
 	}
 	var target *entity.SysUser
 	if err = dao.SysUser.Ctx(ctx).
@@ -355,6 +365,9 @@ func (s *sFlow) TaskTransfer(ctx context.Context, in *v1.FlowTaskTransferReq) (r
 			return e
 		}
 		comment := "转办给 " + targetName
+		if byAdmin {
+			comment = "管理员改派: " + act.task.AssigneeName + " → " + targetName
+		}
 		if act.comment != "" {
 			comment += ": " + act.comment
 		}
@@ -365,10 +378,22 @@ func (s *sFlow) TaskTransfer(ctx context.Context, in *v1.FlowTaskTransferReq) (r
 		return nil, xerror.Wrap(xerror.CodeBusinessError, err)
 	}
 
-	notify.add(target.Id,
-		fmt.Sprintf("审批转办: %s", inst.Title),
-		fmt.Sprintf("%s 将「%s」的节点「%s」审批任务转办给您%s, 请到 审批中心-我的审批 处理。",
-			act.operatorName, inst.Title, act.task.NodeName, transferNote(act.comment)))
+	if byAdmin {
+		notify.add(target.Id,
+			fmt.Sprintf("审批改派: %s", inst.Title),
+			fmt.Sprintf("管理员 %s 将「%s」的节点「%s」审批任务改派给您 (原处理人 %s)%s, 请到 审批中心-我的审批 处理。",
+				act.operatorName, inst.Title, act.task.NodeName, act.task.AssigneeName, transferNote(act.comment)))
+		// 原处理人: 待办被改派, 不应事后才发现自己的待办"消失"了
+		notify.add(act.task.AssigneeId,
+			fmt.Sprintf("待办已改派: %s", inst.Title),
+			fmt.Sprintf("管理员 %s 已将你在「%s」节点「%s」的待办改派给 %s, 你无需再处理。",
+				act.operatorName, inst.Title, act.task.NodeName, targetName))
+	} else {
+		notify.add(target.Id,
+			fmt.Sprintf("审批转办: %s", inst.Title),
+			fmt.Sprintf("%s 将「%s」的节点「%s」审批任务转办给您%s, 请到 审批中心-我的审批 处理。",
+				act.operatorName, inst.Title, act.task.NodeName, transferNote(act.comment)))
+	}
 	notify.flush(ctx)
 	return &v1.FlowTaskTransferRes{}, nil
 }
@@ -571,8 +596,8 @@ func origAssigneeName(orig *entity.WfTask) string {
 	return "原审批人"
 }
 
-// loadAnchorTask 加签/减签的任务锚: 待办审批任务 + 运行中实例。
-// 与 loadAndValidateTask 的区别: 节点处理人本人**或管理员**均可操作 (加签/减签
+// loadAnchorTask 转办/加签/减签的任务锚: 待办审批任务 + 运行中实例。
+// 与 loadAndValidateTask 的区别: 节点处理人本人**或管理员**均可操作 (转办/加签/减签
 // 是节点级动作, 不要求操作人就是该任务的处理人); 不解析节点树。
 func (s *sFlow) loadAnchorTask(ctx context.Context, taskId uint64) (
 	act *taskAction, inst *entity.WfInstance, notify *notifySink, err error) {
@@ -592,10 +617,10 @@ func (s *sFlow) loadAnchorTask(ctx context.Context, taskId uint64) (
 		return nil, nil, nil, xerror.New(xerror.CodeNotFound, "任务不存在")
 	}
 	if act.task.NodeType != taskNodeTypeApprove {
-		return nil, nil, nil, xerror.New(xerror.CodeParamInvalid, "仅审批任务支持加签/减签")
+		return nil, nil, nil, xerror.New(xerror.CodeParamInvalid, "仅审批任务支持该操作")
 	}
 	if act.task.Status != taskStatusPending {
-		return nil, nil, nil, xerror.New(xerror.CodeParamInvalid, "任务已处理, 无法加签/减签")
+		return nil, nil, nil, xerror.New(xerror.CodeParamInvalid, "任务已处理, 无法操作")
 	}
 	if inst, err = loadInstance(ctx, act.task.InstanceId); err != nil {
 		return nil, nil, nil, err
@@ -604,7 +629,7 @@ func (s *sFlow) loadAnchorTask(ctx context.Context, taskId uint64) (
 		return nil, nil, nil, xerror.New(xerror.CodeParamInvalid, "流程已结束")
 	}
 	if act.task.AssigneeId != act.operatorId && !contextx.IsManagerAdmin(ctx) {
-		return nil, nil, nil, xerror.New(xerror.CodeForbidden, "仅节点处理人或管理员可加签/减签")
+		return nil, nil, nil, xerror.New(xerror.CodeForbidden, "仅任务处理人或管理员可执行此操作")
 	}
 	return act, inst, &notifySink{sender: act.operatorId, instanceId: inst.Id}, nil
 }
@@ -846,6 +871,27 @@ func (s *sFlow) TaskRead(ctx context.Context, in *v1.FlowTaskReadReq) (res *v1.F
 		return nil, xerror.Wrap(xerror.CodeBusinessError, err)
 	}
 	return &v1.FlowTaskReadRes{}, nil
+}
+
+// TaskReadAll 抄送全部已读: 当前用户名下全部未读抄送一次标记 (角标/列表同步清零), 返回本次标记条数。
+func (s *sFlow) TaskReadAll(ctx context.Context, in *v1.FlowTaskReadAllReq) (res *v1.FlowTaskReadAllRes, err error) {
+	uid := contextx.UserId(ctx)
+	if uid == 0 {
+		return nil, xerror.New(xerror.CodeUnauthorized)
+	}
+	upd, err := dao.WfTask.Ctx(ctx).
+		Where("assignee_id", uid).
+		Where("node_type", taskNodeTypeCC).
+		Where("status", taskStatusPending).
+		Data(g.Map{
+			"status":   taskStatusApproved, // 抄送行复用状态: 2=已阅
+			"acted_at": gtime.Now(),
+		}).Update()
+	if err != nil {
+		return nil, xerror.Wrap(xerror.CodeBusinessError, err)
+	}
+	n, _ := upd.RowsAffected()
+	return &v1.FlowTaskReadAllRes{Affected: int(n)}, nil
 }
 
 // TaskCount 我的待办/待阅数量。

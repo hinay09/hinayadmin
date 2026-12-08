@@ -5,6 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+
+	"hinay.cn/admin/utility/contextx"
+	"hinay.cn/admin/utility/xerror"
 )
 
 // ============================================================
@@ -20,6 +23,7 @@ const (
 
 // 实例状态。
 const (
+	instStatusDraft      = 0 // 草稿 (发起前暂存: 不落任务、不推进、不通知; 发起后原行转正, ID 不变)
 	instStatusRunning    = 1 // 运行中
 	instStatusApproved   = 2 // 已通过
 	instStatusRejected   = 3 // 已废弃 (历史"整单驳回"; 现驳回退回为 6, 不再使用)
@@ -66,6 +70,19 @@ const (
 	nodeTypeApprover  = "approver"
 	nodeTypeCC        = "cc"
 	nodeTypeCondition = "condition"
+)
+
+// 发起权限范围 (start 节点 startScope): 仅约束审批中心的人工发起入口,
+// 业务模块经 StartForBiz 发起时由业务自己的权限 (如 biz:leave:submit) 控制, 不受此限。
+const (
+	startScopeAll  = "all"  // 全员可发起 (默认; 未配置时等同)
+	startScopeUser = "user" // 指定成员
+	startScopeRole = "role" // 指定角色下成员
+)
+
+// 自动通过规则 (approver 节点 autoPass)。
+const (
+	autoPassInitiator = "initiator" // 审批人为发起人本人时无需自审, 系统自动通过该票
 )
 
 // 审批人解析方式。
@@ -122,6 +139,12 @@ type Node struct {
 	TimeoutHours    int    `json:"timeoutHours,omitempty"`    // 办理期限(小时), 0=不限
 	TimeoutAction   string `json:"timeoutAction,omitempty"`   // 超时策略: remind(默认)/transfer/approve
 	TimeoutTransfer uint64 `json:"timeoutTransfer,omitempty"` // 自动转办目标用户ID (timeoutAction=transfer 必填)
+
+	// start: 发起权限范围 (all=全员/user=指定成员/role=指定角色); 空=全员
+	StartScope string   `json:"startScope,omitempty"`
+	StartIds   []uint64 `json:"startIds,omitempty"`
+	// approver: 自动通过规则 (initiator=审批人为发起人本人时自动通过); 空=不启用
+	AutoPass string `json:"autoPass,omitempty"`
 }
 
 // ============================================================
@@ -218,9 +241,7 @@ func walkValidate(n *Node, ids map[string]bool) error {
 					return fmt.Errorf("节点「%s」未选择审批/抄送对象", cur.Name)
 				}
 			case approverTypeSelfSelect:
-				if cur.Type == nodeTypeCC {
-					return fmt.Errorf("抄送节点「%s」不支持发起人自选", cur.Name)
-				}
+				// 审批/抄送节点均可由发起人在发起时自选 (抄送自选同样要求发起时选齐)
 			case approverTypeSuperior, approverTypeInitiator:
 				// 无需配置
 			default:
@@ -228,6 +249,10 @@ func walkValidate(n *Node, ids map[string]bool) error {
 			}
 			if cur.Type == nodeTypeApprover && cur.SignType == "" {
 				return fmt.Errorf("审批节点「%s」未设置签核方式", cur.Name)
+			}
+			// 自动通过规则校验
+			if cur.AutoPass != "" && cur.AutoPass != autoPassInitiator {
+				return fmt.Errorf("节点「%s」自动通过规则不合法: %s", cur.Name, cur.AutoPass)
 			}
 			// 超时配置校验 (仅审批节点; 配错发布即拦, 避免扫描期才发现转办目标缺失)
 			if cur.Type == nodeTypeApprover && cur.TimeoutHours != 0 {
@@ -269,12 +294,81 @@ func walkValidate(n *Node, ids map[string]bool) error {
 				}
 			}
 		case nodeTypeStart:
-			// 发起人节点无额外配置
+			// 发起人节点: 校验发起权限范围
+			if err := validateStartScope(cur); err != nil {
+				return err
+			}
 		default:
 			return fmt.Errorf("节点「%s」类型不合法: %s", cur.Name, cur.Type)
 		}
 	}
 	return nil
+}
+
+// startScopeOf 发起权限范围 (未配置/存量定义默认全员可发起)。
+func startScopeOf(root *Node) string {
+	if root != nil && (root.StartScope == startScopeUser || root.StartScope == startScopeRole) {
+		return root.StartScope
+	}
+	return startScopeAll
+}
+
+// validateStartScope 校验 start 节点的发起权限范围配置 (配错发布即拦, 避免上线后无人能发起)。
+func validateStartScope(n *Node) error {
+	switch n.StartScope {
+	case "", startScopeAll:
+		return nil
+	case startScopeUser, startScopeRole:
+		if len(n.StartIds) == 0 {
+			return fmt.Errorf("发起权限范围为「%s」时必须选择对象", map[string]string{
+				startScopeUser: "指定成员", startScopeRole: "指定角色",
+			}[n.StartScope])
+		}
+		return nil
+	default:
+		return fmt.Errorf("发起权限范围不合法: %s", n.StartScope)
+	}
+}
+
+// canStartFlow 按发起权限范围判定用户能否人工发起该流程 (管理员不受限)。
+// 调用方保证 flowConf 可解析; 解析失败按不可发起处理。
+func canStartFlow(ctx context.Context, flowConf string, uid uint64) bool {
+	if contextx.IsManagerAdmin(ctx) {
+		return true
+	}
+	root, err := parseFlowConf(flowConf)
+	if err != nil || root == nil {
+		return false
+	}
+	switch startScopeOf(root) {
+	case startScopeUser:
+		for _, id := range root.StartIds {
+			if id == uid {
+				return true
+			}
+		}
+		return false
+	case startScopeRole:
+		roleIds, rerr := contextx.GetUserRoles(ctx)
+		if rerr != nil {
+			return false
+		}
+		for _, want := range root.StartIds {
+			for _, have := range roleIds {
+				if want == have {
+					return true
+				}
+			}
+		}
+		return false
+	default:
+		return true
+	}
+}
+
+// startFlowDenied 发起权限不足的错误 (口径统一: 不暴露范围配置细节)。
+func startFlowDenied() error {
+	return xerror.New(xerror.CodeForbidden, "你不在该流程的发起范围内, 如需发起请联系流程管理员")
 }
 
 // findNode 在节点树中按 ID 查找节点 (主链 + 分支子链)。

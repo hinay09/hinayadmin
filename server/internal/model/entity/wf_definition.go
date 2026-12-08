@@ -19,6 +19,8 @@ type WfDefinition struct {
 	Version   int         `json:"version"   orm:"version"    description:"版本号=发布次数,0=未发布过"`                                 // 版本号=发布次数,0=未发布过
 	Status    int         `json:"status"    orm:"status"     description:"状态:0=草稿,1=已发布,2=已停用"`                             // 状态:0=草稿,1=已发布,2=已停用
 	Remark    string      `json:"remark"    orm:"remark"     description:"备注"`                                              // 备注
+	Category  string      `json:"category"  orm:"category"   description:"流程分类(自由文本分组, 如 人事/财务/行政; 空=未分类)"`                 // 流程分类(自由文本分组, 如 人事/财务/行政; 空=未分类)
+	Icon      string      `json:"icon"      orm:"icon"       description:"发起入口图标(Element Plus 图标组件名, 空=默认)"`                // 发起入口图标(Element Plus 图标组件名, 空=默认)
 	CreateId  uint64      `json:"createId"  orm:"create_id"  description:"创建人ID(ORM自动填充)"`                                  // 创建人ID(ORM自动填充)
 	UpdateId  uint64      `json:"updateId"  orm:"update_id"  description:"最后修改人ID(ORM自动填充)"`                                // 最后修改人ID(ORM自动填充)
 	CreatedAt *gtime.Time `json:"createdAt" orm:"created_at" description:"创建时间"`                                            // 创建时间

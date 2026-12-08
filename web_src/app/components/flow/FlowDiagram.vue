@@ -18,6 +18,8 @@ withDefaults(defineProps<{
   endState?: 'done' | 'rejected' | 'voided' | 'warn' | 'wait'
   endText?: string
   legend?: boolean
+  /** 节点规则文案 {nodeId: text} (defPreview / 详情 nodeTexts): 无运行状态的节点显示"谁来审"而非"未经过" */
+  preview?: Record<string, string>
 }>(), {
   root: null,
   states: undefined,
@@ -25,6 +27,7 @@ withDefaults(defineProps<{
   endState: 'wait',
   endText: '结束',
   legend: true,
+  preview: undefined,
 })
 </script>
 
@@ -43,7 +46,7 @@ withDefaults(defineProps<{
           <span>发起人</span>
           <span v-if="startUser" class="fdg-pill__user">{{ startUser }}</span>
         </div>
-        <FlowDiagramNode :node="root?.child ?? null" :states="states" />
+        <FlowDiagramNode :node="root?.child ?? null" :states="states" :preview="preview" />
         <div class="fdg-pill" :class="`is-${endState}`">{{ endText }}</div>
       </div>
     </div>

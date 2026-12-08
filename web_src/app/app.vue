@@ -18,22 +18,27 @@ const headTitle = computed(() => {
   return t ? `${t} - ${configStore.siteName}` : configStore.siteName
 })
 useHead({ title: headTitle })
+
+// 页面缓存键: 路径 + 标签页"刷新"种子 (变化即强制销毁重建)。
+// 这里读到的 refreshSeed 是响应式的, NuxtPage 渲染时会重新取键。
+function pageKey(r: { path: string }) {
+  return r.path + '-' + (tagsStore.refreshSeed[r.path] || 0)
+}
+
+// 缓存名单: 仅 definePageMeta 里声明 keepalive 的页面 (见 stores/tags.ts)
+const pageKeepalive = computed(() => ({ include: tagsStore.cachedNames }))
+
+// 页面切换过渡 (样式见 global.css 的 .page-*)
+const pageTransition = { name: 'page', mode: 'out-in' } as const
 </script>
 
 <template>
   <NuxtLayout>
-    <!-- KeepAlive 按标签缓存页面 (include 匹配 defineOptions name);
-         key 拼接 refreshSeed, 标签页"刷新"时强制销毁重建;
-         Transition 提供页面切换淡入淡出 (样式见 global.css 的 .page-*) -->
-    <NuxtPage v-slot="{ Component, route: pageRoute }">
-      <Transition name="page" mode="out-in">
-        <KeepAlive :include="tagsStore.cachedNames">
-          <component
-            :is="Component"
-            :key="pageRoute.path + '-' + (tagsStore.refreshSeed[pageRoute.path] || 0)"
-          />
-        </KeepAlive>
-      </Transition>
-    </NuxtPage>
+    <!-- KeepAlive 与 Transition 必须交给 NuxtPage 自己挂 (keepalive / transition props):
+         NuxtPage 的插槽内容渲染在"按路由路径为键"的 RouteProvider 之内, 在插槽里再包一层
+         KeepAlive 的话, 它会随路由切换连同缓存一起被销毁 —— 页面实际从不被缓存
+         (从详情返回列表会丢失页签/筛选/页码)。交给 NuxtPage 后 KeepAlive 在稳定的外层,
+         并按页面组件名生成同名外壳, include 按名匹配才生效。 -->
+    <NuxtPage :page-key="pageKey" :keepalive="pageKeepalive" :transition="pageTransition" />
   </NuxtLayout>
 </template>

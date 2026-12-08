@@ -1,11 +1,12 @@
 <script setup lang="ts">
 /**
- * 流程图公共弹窗: 按实例ID取快照渲染只读流程图 (含节点运行状态着色)。
+ * 流程图公共弹窗: 按实例ID取快照渲染只读流程图 (含节点运行状态着色;
+ * 发起人自审被自动通过的节点无任务行, 由流转记录补上"已通过"; 未到达节点显示之后谁来审)。
  * 业务页"流程图"按钮: <FlowDiagramDialog v-model="show" :instance-id="row.flowInstance" />
  */
 import { computed, ref, watch } from 'vue'
 import {
-  useFlowApi, flowInstStatusMap, flowStatesFromTasks, flowEndState,
+  useFlowApi, flowInstStatusMap, flowStatesWithRecords, flowEndState, parseFlowConf,
   type FlowInstanceDetail, type FlowNode,
 } from '~/composables/useApi/flow'
 import FlowDiagram from './FlowDiagram.vue'
@@ -38,12 +39,15 @@ const inst = computed(() => detail.value?.instance)
 const statusText = computed(() => flowInstStatusMap[inst.value?.status || 0]?.text || '未知')
 const statusTag = computed(() => flowInstStatusMap[inst.value?.status || 0]?.tag || 'info')
 
-function parseRoot(s?: string): FlowNode | null {
-  try { return s ? JSON.parse(s) as FlowNode : null } catch { return null }
-}
-const root = computed<FlowNode | null>(() => parseRoot(detail.value?.flowConf))
-const states = computed(() => flowStatesFromTasks(detail.value?.tasks || []))
+const root = computed<FlowNode | null>(() => parseFlowConf(detail.value?.flowConf))
+const states = computed(() => flowStatesWithRecords(detail.value?.tasks || [], detail.value?.records || []))
 const end = computed(() => flowEndState(inst.value?.status || 0))
+/** 未到达节点的规则文案: 未结束的流程展示"之后谁来审", 已结束的保持"未经过" */
+const previewMap = computed<Record<string, string>>(() => {
+  const s = inst.value?.status || 0
+  if (s === 2 || s === 4 || s === 5) return {}
+  return Object.fromEntries((detail.value?.nodeTexts || []).map(n => [n.nodeId, n.text]))
+})
 </script>
 
 <template>
@@ -58,7 +62,7 @@ const end = computed(() => flowEndState(inst.value?.status || 0))
             当前: {{ inst.currentNodes }}
           </el-tag>
         </div>
-        <FlowDiagram :root="root" :states="states" :start-user="inst?.startUserName || ''"
+        <FlowDiagram :root="root" :states="states" :preview="previewMap" :start-user="inst?.startUserName || ''"
           :end-state="end.state" :end-text="end.text" />
       </template>
       <el-empty v-else-if="!loading" description="暂无数据" :image-size="70" />

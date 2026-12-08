@@ -10,13 +10,14 @@ import (
 	v1 "hinay.cn/admin/api/flow/v1"
 	"hinay.cn/admin/internal/dao"
 	"hinay.cn/admin/internal/model/entity"
+	"hinay.cn/admin/utility/contextx"
 	"hinay.cn/admin/utility/response"
 	"hinay.cn/admin/utility/xerror"
 )
 
-// defItem 实体转 API 条目。
+// defItem 实体转 API 条目 (发起权限范围取自节点树 start 节点, 解析失败按全员)。
 func defItem(d *entity.WfDefinition) *v1.FlowDefinitionItem {
-	return &v1.FlowDefinitionItem{
+	item := &v1.FlowDefinitionItem{
 		Id:        d.Id,
 		FlowKey:   d.FlowKey,
 		Name:      d.Name,
@@ -25,9 +26,15 @@ func defItem(d *entity.WfDefinition) *v1.FlowDefinitionItem {
 		Version:   d.Version,
 		Status:    d.Status,
 		Remark:    d.Remark,
+		Category:  d.Category,
+		Icon:      d.Icon,
 		CreatedAt: d.CreatedAt,
 		UpdatedAt: d.UpdatedAt,
 	}
+	if root, err := parseFlowConf(d.FlowConf); err == nil {
+		item.StartScope = startScopeOf(root)
+	}
+	return item
 }
 
 // DefinitionList 流程定义分页列表。
@@ -43,6 +50,9 @@ func (s *sFlow) DefinitionList(ctx context.Context, in *v1.FlowDefinitionListReq
 	}
 	if in.Version != nil {
 		q = q.Where("version", *in.Version)
+	}
+	if in.Category != "" {
+		q = q.Where("category", strings.TrimSpace(in.Category))
 	}
 	total, err := q.Count()
 	if err != nil {
@@ -60,8 +70,10 @@ func (s *sFlow) DefinitionList(ctx context.Context, in *v1.FlowDefinitionListReq
 	return (*v1.FlowDefinitionListRes)(&page), nil
 }
 
-// DefinitionUsable 可发起的流程: 每个 flow_key 取最新已发布且未停用版本。
+// DefinitionUsable 可发起的流程: 每个 flow_key 取最新已发布且未停用版本,
+// 且当前用户在其发起权限范围内 (管理员不受范围限制) —— 发起弹窗只列出"我能发起"的流程。
 func (s *sFlow) DefinitionUsable(ctx context.Context, in *v1.FlowDefinitionUsableReq) (res *v1.FlowDefinitionUsableRes, err error) {
+	uid := contextx.UserId(ctx)
 	var rows []*entity.WfDefinition
 	if err = dao.WfDefinition.Ctx(ctx).
 		Where("status", defStatusPublished).
@@ -77,6 +89,9 @@ func (s *sFlow) DefinitionUsable(ctx context.Context, in *v1.FlowDefinitionUsabl
 			continue
 		}
 		seen[r.FlowKey] = true
+		if !canStartFlow(ctx, r.FlowConf, uid) {
+			continue
+		}
 		list = append(list, defItem(r))
 	}
 	return &v1.FlowDefinitionUsableRes{List: list}, nil
@@ -111,6 +126,8 @@ func (s *sFlow) DefinitionCreate(ctx context.Context, in *v1.FlowDefinitionCreat
 		"version":   0,
 		"status":    defStatusDraft,
 		"remark":    in.Remark,
+		"category":  strings.TrimSpace(in.Category),
+		"icon":      strings.TrimSpace(in.Icon),
 	}).InsertAndGetId()
 	if err != nil {
 		return nil, xerror.Wrap(xerror.CodeBusinessError, err)
@@ -133,6 +150,8 @@ func (s *sFlow) DefinitionUpdate(ctx context.Context, in *v1.FlowDefinitionUpdat
 		"form_conf": in.FormConf,
 		"flow_conf": in.FlowConf,
 		"remark":    in.Remark,
+		"category":  strings.TrimSpace(in.Category),
+		"icon":      strings.TrimSpace(in.Icon),
 	}).Update(); err != nil {
 		return nil, xerror.Wrap(xerror.CodeBusinessError, err)
 	}
@@ -225,14 +244,46 @@ func (s *sFlow) DesignerOptions(ctx context.Context, in *v1.FlowDesignerOptionsR
 		Roles: make([]*v1.FlowRoleOption, 0, len(roles)),
 		Posts: make([]*v1.FlowPostOption, 0, len(posts)),
 	}
+	// 组织名称批量查询: 选人时同名用户靠"部门"区分 (一次查询, 避免 N+1)
+	orgNames, err := orgNamesOf(ctx, users)
+	if err != nil {
+		return nil, xerror.Wrap(xerror.CodeBusinessError, err)
+	}
 	for _, u := range users {
-		out.Users = append(out.Users, &v1.FlowUserOption{Id: u.Id, Nickname: u.Nickname, Username: u.Username})
+		out.Users = append(out.Users, &v1.FlowUserOption{
+			Id: u.Id, Nickname: u.Nickname, Username: u.Username, OrgName: orgNames[u.OrgId],
+		})
 	}
 	for _, r := range roles {
 		out.Roles = append(out.Roles, &v1.FlowRoleOption{Id: r.Id, Name: r.Name, Code: r.Code})
 	}
 	for _, p := range posts {
 		out.Posts = append(out.Posts, &v1.FlowPostOption{Id: p.Id, Code: p.PostCode, Name: p.PostName, Kind: p.PostKind})
+	}
+	return out, nil
+}
+
+// orgNamesOf 用户列表 → 组织名称映射 (按用户组织 ID 去重批量查询)。
+func orgNamesOf(ctx context.Context, users []*entity.SysUser) (map[uint64]string, error) {
+	ids := make([]uint64, 0, len(users))
+	seen := map[uint64]bool{}
+	for _, u := range users {
+		if u.OrgId > 0 && !seen[u.OrgId] {
+			seen[u.OrgId] = true
+			ids = append(ids, u.OrgId)
+		}
+	}
+	out := map[uint64]string{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := dao.SysOrg.Ctx(ctx).Fields("id", "name").
+		WhereIn("id", ids).Where("deleted_at IS NULL").All()
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		out[r["id"].Uint64()] = r["name"].String()
 	}
 	return out, nil
 }

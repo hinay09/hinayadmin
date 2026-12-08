@@ -49,6 +49,21 @@ a { color: inherit; text-decoration: none; }
   margin-top: 12px;
 }
 
+/* ---------- 打印 ----------
+ * 后台页面打印 (如流程详情): 隐藏骨架 (侧栏/顶栏/标签栏/页脚/水印), 内容区撑满并允许跨页。
+ * 页面内带 .no-print 的元素 (按钮/操作区) 不输出; .print-only / .print-only-flex 仅打印时显示。
+ * 背景与边框色走 Element Plus 变量, 打印时按屏幕颜色输出 (否则浏览器默认丢弃背景)。 */
+.print-only, .print-only-flex { display: none; }
+@media print {
+  html, body, #__nuxt, #__layout { height: auto !important; }
+  .app-aside, .app-header, .app-footer, .tags-bar, .app-watermark, .no-print { display: none !important; }
+  .app-layout, .app-body { display: block !important; height: auto !important; overflow: visible !important; }
+  .app-main { overflow: visible !important; padding: 0 !important; }
+  .print-only { display: block !important; }
+  .print-only-flex { display: flex !important; }
+  * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}
+
 /* 页面标题与图标组合 */
 .app-page__title {
   display: flex;

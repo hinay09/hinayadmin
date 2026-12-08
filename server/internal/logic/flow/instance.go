@@ -4,12 +4,15 @@ package flow
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/gogf/gf/v2/database/gdb"
 	"github.com/gogf/gf/v2/frame/g"
+	"github.com/gogf/gf/v2/os/gtime"
 	"github.com/gogf/gf/v2/util/gconv"
 
 	v1 "hinay.cn/admin/api/flow/v1"
@@ -36,8 +39,22 @@ func (s *sFlow) InstanceStart(ctx context.Context, in *v1.FlowInstanceStartReq) 
 	if def.Status != defStatusPublished || def.Version < 1 {
 		return nil, xerror.New(xerror.CodeParamInvalid, "仅已发布流程可发起")
 	}
+	// 发起权限范围 (仅约束人工发起入口; 业务模块 StartForBiz 由业务权限自行控制)
+	if !canStartFlow(ctx, def.FlowConf, uid) {
+		return nil, startFlowDenied()
+	}
+	// 由草稿发起: 先确认是本人的未提交草稿且流程一致 (转正在事务内以条件更新复核)
+	if in.DraftId > 0 {
+		var draft *entity.WfInstance
+		if draft, err = ensureOwnDraft(ctx, in.DraftId, uid); err != nil {
+			return nil, err
+		}
+		if draft.DefinitionId != def.Id {
+			return nil, xerror.New(xerror.CodeParamInvalid, "草稿与所选流程不匹配, 请从草稿箱重新打开")
+		}
+	}
 
-	inst, notify, err := startInstanceTx(ctx, def, in.Title, in.FormData, in.SelfSelects, uid, userName, 0)
+	inst, notify, err := startInstanceTx(ctx, def, in.Title, in.FormData, in.SelfSelects, uid, userName, 0, in.DraftId)
 	if err != nil {
 		return nil, err // startInstanceTx 内已按 xerror 语义包装
 	}
@@ -48,9 +65,10 @@ func (s *sFlow) InstanceStart(ctx context.Context, in *v1.FlowInstanceStartReq) 
 
 // startInstanceTx 发起实例公共实现 (API 发起与业务模块 StartForBiz 共用):
 // 表单必填校验 → 写实例(含 form_conf/flow_conf 快照) → 提交记录 → 从根节点推进。
+// draftId>0 时为"草稿转正": 复用草稿实例行 (ID 不变) 而非新建, 仅本人草稿 (status=0) 可转正。
 func startInstanceTx(ctx context.Context, def *entity.WfDefinition, title string,
 	formData map[string]any, selfSelects map[string][]uint64,
-	uid uint64, userName string, bizId uint64) (*entity.WfInstance, *notifySink, error) {
+	uid uint64, userName string, bizId uint64, draftId uint64) (*entity.WfInstance, *notifySink, error) {
 
 	fields, err := parseFormConf(def.FormConf)
 	if err != nil {
@@ -116,15 +134,34 @@ func startInstanceTx(ctx context.Context, def *entity.WfDefinition, title string
 		}
 		if selfJSON != "" {
 			data["self_selects"] = selfJSON
+		} else if draftId > 0 {
+			data["self_selects"] = nil // JSON 列不能写空串; 本次未选人则清掉草稿里的旧选择
 		}
-		id, ie := tx.Model(dao.WfInstance.Table()).Ctx(ctx).Data(data).InsertAndGetId()
-		if ie != nil {
-			return ie
+		if draftId > 0 {
+			// 草稿转正: 整份覆盖快照并置运行中。条件更新复核"仍是本人未提交草稿"——
+			// 加载与事务之间草稿可能已被并发提交/删除, 0 行即报错回滚
+			res, uerr := tx.Model(dao.WfInstance.Table()).Ctx(ctx).
+				Where("id", draftId).
+				Where("start_user_id", uid).
+				Where("status", instStatusDraft).
+				Data(data).Update()
+			if uerr != nil {
+				return uerr
+			}
+			if n, _ := res.RowsAffected(); n == 0 {
+				return xerror.New(xerror.CodeParamInvalid, "草稿已被提交或删除, 请刷新后重试")
+			}
+			inst.Id = draftId
+		} else {
+			id, ierr := tx.Model(dao.WfInstance.Table()).Ctx(ctx).Data(data).InsertAndGetId()
+			if ierr != nil {
+				return ierr
+			}
+			inst.Id = uint64(id)
 		}
-		inst.Id = uint64(id)
 		notify.instanceId = inst.Id // 后续待办/抄送通知携带实例引用 (消息直达详情)
-		if ie = writeRecord(ctx, tx, inst.Id, 0, "start", "发起人", "submit", uid, userName, "提交申请"); ie != nil {
-			return ie
+		if werr := writeRecord(ctx, tx, inst.Id, 0, "start", "发起人", "submit", uid, userName, "提交申请"); werr != nil {
+			return werr
 		}
 		return advanceFlow(ctx, tx, def, inst, root, selfSelects, notify)
 	})
@@ -134,8 +171,34 @@ func startInstanceTx(ctx context.Context, def *entity.WfDefinition, title string
 	return inst, notify, nil
 }
 
-// InstanceList 实例列表 (todo/done/mine/ccme 四视角 + all 管理员全局视角)。
+// InstanceList 实例列表 (todo/done/mine/ccme/draft 个人视角 + all 管理员全局视角)。
 func (s *sFlow) InstanceList(ctx context.Context, in *v1.FlowInstanceListReq) (res *v1.FlowInstanceListRes, err error) {
+	q, myTaskRow, err := s.instanceQuery(ctx, in)
+	if err != nil {
+		if errors.Is(err, errEmptyResult) {
+			return emptyInstancePage(in), nil
+		}
+		return nil, err
+	}
+	total, err := q.Count()
+	if err != nil {
+		return nil, xerror.Wrap(xerror.CodeBusinessError, err)
+	}
+	var rows []*entity.WfInstance
+	if err = q.Order("id DESC").Page(in.Page, in.PageSize).Scan(&rows); err != nil {
+		return nil, xerror.Wrap(xerror.CodeBusinessError, err)
+	}
+	list, err := s.instanceItems(ctx, rows, myTaskRow, in.Scope)
+	if err != nil {
+		return nil, err
+	}
+	page := response.Page(list, int64(total), in.Page, in.PageSize)
+	return (*v1.FlowInstanceListRes)(&page), nil
+}
+
+// instanceQuery 按视角构造实例查询 (列表与导出共用), 同时取回当前用户在各实例上的相关任务
+// (instanceId → 任务; 待办/抄送/已办视角有值, 供回填任务状态、到达时间、我的意见等)。
+func (s *sFlow) instanceQuery(ctx context.Context, in *v1.FlowInstanceListReq) (*gdb.Model, map[uint64]*entity.WfTask, error) {
 	uid := contextx.UserId(ctx)
 	q := dao.WfInstance.Ctx(ctx).Where("deleted_at IS NULL")
 	myTaskRow := map[uint64]*entity.WfTask{} // instanceId -> 当前用户的相关任务 (列表项回填任务状态/到达时间)
@@ -144,10 +207,10 @@ func (s *sFlow) InstanceList(ctx context.Context, in *v1.FlowInstanceListReq) (r
 	case "todo":
 		tasks, te := myTasks(ctx, uid, taskNodeTypeApprove, []int{taskStatusPending})
 		if te != nil {
-			return nil, te
+			return nil, nil, te
 		}
 		if len(tasks) == 0 {
-			return emptyInstancePage(in), nil
+			return nil, nil, errEmptyResult
 		}
 		for _, t := range tasks {
 			myTaskRow[t.InstanceId] = t
@@ -155,12 +218,20 @@ func (s *sFlow) InstanceList(ctx context.Context, in *v1.FlowInstanceListReq) (r
 		q = q.WhereIn("id", instanceIds(tasks)).Where("status", instStatusRunning)
 	case "done":
 		// 已失效(被退回)的审批也算"处理过", 保留在已办列表
-		tasks, te := myTasks(ctx, uid, taskNodeTypeApprove, []int{taskStatusApproved, taskStatusRejected, taskStatusInvalid})
+		statuses := []int{taskStatusApproved, taskStatusRejected, taskStatusInvalid}
+		// 我的处理结果筛选: 2=我同意的, 3=我驳回的, 6=已失效
+		if in.TaskStatus != nil {
+			switch *in.TaskStatus {
+			case taskStatusApproved, taskStatusRejected, taskStatusInvalid:
+				statuses = []int{*in.TaskStatus}
+			}
+		}
+		tasks, te := myTasks(ctx, uid, taskNodeTypeApprove, statuses)
 		if te != nil {
-			return nil, te
+			return nil, nil, te
 		}
 		if len(tasks) == 0 {
-			return emptyInstancePage(in), nil
+			return nil, nil, errEmptyResult
 		}
 		// 同一实例可能多节点处理过: 任务按 id 倒序, 首次出现即本人最新一次动作
 		for _, t := range tasks {
@@ -177,56 +248,104 @@ func (s *sFlow) InstanceList(ctx context.Context, in *v1.FlowInstanceListReq) (r
 		}
 		tasks, te := myTasks(ctx, uid, taskNodeTypeCC, ccStatuses)
 		if te != nil {
-			return nil, te
+			return nil, nil, te
 		}
 		if len(tasks) == 0 {
-			return emptyInstancePage(in), nil
+			return nil, nil, errEmptyResult
 		}
 		for _, t := range tasks {
 			myTaskRow[t.InstanceId] = t
 		}
 		q = q.WhereIn("id", instanceIds(tasks))
+	case "draft":
+		// 草稿箱: 仅本人的未提交草稿
+		q = q.Where("start_user_id", uid).Where("status", instStatusDraft)
 	case "mine":
-		q = q.Where("start_user_id", uid)
-		if in.Status != nil {
-			q = q.Where("status", *in.Status)
-		}
+		// 我发起的: 草稿有独立视角, 这里排除
+		q = q.Where("start_user_id", uid).Where("status != ?", instStatusDraft)
+		q = applyStatusFilter(q, in.Statuses, in.Status)
 	case "all":
-		// 管理员全局视角 (流程实例管理页): 跨用户列出全部实例
+		// 管理员全局视角 (流程实例管理页): 跨用户列出全部实例 (草稿为私人未提交数据, 不列出)
 		if !contextx.IsManagerAdmin(ctx) {
-			return nil, xerror.New(xerror.CodeForbidden, "仅管理员可查看全部流程实例")
+			return nil, nil, xerror.New(xerror.CodeForbidden, "仅管理员可查看全部流程实例")
 		}
-		if in.Status != nil {
-			q = q.Where("status", *in.Status)
-		}
-		if flowKey := strings.TrimSpace(in.FlowKey); flowKey != "" {
-			q = q.Where("flow_key", flowKey)
+		q = q.Where("status != ?", instStatusDraft)
+		q = applyStatusFilter(q, in.Statuses, in.Status)
+		if in.StartUserId != nil && *in.StartUserId > 0 {
+			q = q.Where("start_user_id", *in.StartUserId)
 		}
 	default:
-		return nil, xerror.New(xerror.CodeParamInvalid, "不支持的列表视角: "+in.Scope)
+		return nil, nil, xerror.New(xerror.CodeParamInvalid, "不支持的列表视角: "+in.Scope)
 	}
 
+	if flowKey := strings.TrimSpace(in.FlowKey); flowKey != "" {
+		q = q.Where("flow_key", flowKey)
+	}
+	if startAt := strings.TrimSpace(in.StartAt); startAt != "" {
+		q = q.Where("created_at >= ?", startAt)
+	}
+	if endAt := strings.TrimSpace(in.EndAt); endAt != "" {
+		q = q.Where("created_at <= ?", endAt)
+	}
 	if in.Keyword != "" {
-		kw := "%" + strings.TrimSpace(in.Keyword) + "%"
-		q = q.Where("(title LIKE ? OR flow_name LIKE ?)", kw, kw)
+		trimmed := strings.TrimSpace(in.Keyword)
+		kw := "%" + trimmed + "%"
+		// 关键字是纯数字时顺带按单号精确匹配 (标题里不一定含数字, 按单号查单是常见操作)
+		if id, cerr := strconv.ParseUint(trimmed, 10, 64); cerr == nil {
+			q = q.Where("(title LIKE ? OR flow_name LIKE ? OR id = ?)", kw, kw, id)
+		} else {
+			q = q.Where("(title LIKE ? OR flow_name LIKE ?)", kw, kw)
+		}
 	}
+	return q, myTaskRow, nil
+}
 
-	total, err := q.Count()
-	if err != nil {
-		return nil, xerror.Wrap(xerror.CodeBusinessError, err)
+// applyStatusFilter 实例状态过滤: 多选 statuses (逗号分隔) 优先, 其次单选 status; 都为空不过滤。
+// 状态多选用逗号串而不是数组参数: 不依赖客户端对数组参数的序列化方式。
+func applyStatusFilter(q *gdb.Model, statuses string, status *int) *gdb.Model {
+	ids := make([]int, 0, 4)
+	for _, part := range strings.Split(statuses, ",") {
+		if v, err := strconv.Atoi(strings.TrimSpace(part)); err == nil {
+			ids = append(ids, v)
+		}
 	}
-	var rows []*entity.WfInstance
-	if err = q.Order("id DESC").Page(in.Page, in.PageSize).Scan(&rows); err != nil {
-		return nil, xerror.Wrap(xerror.CodeBusinessError, err)
+	if len(ids) > 0 {
+		return q.WhereIn("status", ids)
 	}
-	// 当前节点名一次批量取回, 避免逐行查询 (N+1)
-	nodeNames := currentNodeNamesBatch(ctx, rows)
+	if status != nil {
+		return q.Where("status", *status)
+	}
+	return q
+}
+
+// errEmptyResult 视角下当前用户没有任何相关任务: 列表必为空, 调用方直接返回空页
+// (省去后续 IN () 空集查询)。
+var errEmptyResult = errors.New("empty")
+
+// instanceItems 实例行转列表条目: 批量补当前节点/处理人与最近催办时间 (各一次查询, 避免 N+1)。
+func (s *sFlow) instanceItems(ctx context.Context, rows []*entity.WfInstance,
+	myTaskRow map[uint64]*entity.WfTask, scope string) ([]*v1.FlowInstanceItem, error) {
+
+	nodes := currentNodeSummaries(ctx, rows)
+	var urgeAt map[uint64]*gtime.Time
+	// 催办入口只出现在"我发起的"与"全部"视角, 其余视角不查催办记录
+	if (scope == "mine" || scope == "all") && len(rows) > 0 {
+		var err error
+		if urgeAt, err = lastUrgeAtBatch(ctx, rows); err != nil {
+			return nil, xerror.Wrap(xerror.CodeBusinessError, err)
+		}
+	}
 	list := make([]*v1.FlowInstanceItem, 0, len(rows))
 	for _, r := range rows {
-		list = append(list, instItem(r, myTaskRow[r.Id], nodeNames[r.Id]))
+		item := instItem(r, myTaskRow[r.Id])
+		if n := nodes[r.Id]; n != nil {
+			item.CurrentNodes = joinNames(n.names)
+			item.CurrentUsers = joinNames(n.users)
+		}
+		item.LastUrgeAt = urgeAt[r.Id]
+		list = append(list, item)
 	}
-	page := response.Page(list, int64(total), in.Page, in.PageSize)
-	return (*v1.FlowInstanceListRes)(&page), nil
+	return list, nil
 }
 
 // InstanceDetail 实例详情: 表单/节点树取实例快照 (存量旧数据兜底定义行) + 任务 + 时间线。
@@ -235,6 +354,10 @@ func (s *sFlow) InstanceDetail(ctx context.Context, in *v1.FlowInstanceDetailReq
 	inst, err := loadInstance(ctx, in.Id)
 	if err != nil {
 		return nil, err
+	}
+	// 草稿是发起人的私人未提交数据: 仅本人与管理员可见
+	if inst.Status == instStatusDraft && inst.StartUserId != uid && !contextx.IsManagerAdmin(ctx) {
+		return nil, xerror.New(xerror.CodeNotFound, "流程实例不存在")
 	}
 	formConf, flowConf := inst.FormConf, inst.FlowConf
 	if formConf == "" || flowConf == "" {
@@ -261,8 +384,13 @@ func (s *sFlow) InstanceDetail(ctx context.Context, in *v1.FlowInstanceDetailReq
 
 	taskItems := make([]*v1.FlowTaskItem, 0, len(tasks))
 	var myPending, myCc uint64
+	// 待办审批任务数 (管理员"改派"入口: 运行中且存在待办审批任务)
+	pendingApprove := 0
 	for _, t := range tasks {
 		taskItems = append(taskItems, taskItem(t))
+		if t.NodeType == taskNodeTypeApprove && t.Status == taskStatusPending {
+			pendingApprove++
+		}
 		if t.AssigneeId == uid && t.Status == taskStatusPending {
 			if t.NodeType == taskNodeTypeApprove {
 				myPending = t.Id
@@ -270,10 +398,6 @@ func (s *sFlow) InstanceDetail(ctx context.Context, in *v1.FlowInstanceDetailReq
 				myCc = t.Id
 			}
 		}
-	}
-	recordItems := make([]*v1.FlowRecordItem, 0, len(records))
-	for _, r := range records {
-		recordItems = append(recordItems, recordItem(r))
 	}
 	// 可驳回目标: 按节点聚合取最新一条任务, 最新状态为已同意/已失效的节点可被驳回
 	// (已失效=退回后原同意不再计入, rejectToNode 后端同样接受该状态, 前后端口径一致);
@@ -308,22 +432,48 @@ func (s *sFlow) InstanceDetail(ctx context.Context, in *v1.FlowInstanceDetailReq
 			}
 		}
 	}
+	isAdmin := contextx.IsManagerAdmin(ctx)
+	isStarter := inst.StartUserId == uid
+	// 可评论: 发起人 / 在该实例上有过审批或抄送任务的人 / 管理员 (草稿不开放评论)
+	canComment, ccErr := canCommentOn(ctx, inst, uid)
+	if ccErr != nil {
+		return nil, ccErr
+	}
+	var urgeAt *gtime.Time
+	if inst.Status == instStatusRunning {
+		if urgeAt, err = lastUrgeAt(ctx, inst.Id); err != nil {
+			return nil, xerror.Wrap(xerror.CodeBusinessError, err)
+		}
+	}
+	// 详情与列表同口径回填当前节点/处理人 (页头信息条与"流程运行中"提示依赖它); 任务已在上面加载, 不再查询
+	detailItem := instItem(inst, nil)
+	if n := summarizeCurrent(inst.Status, tasks); n != nil {
+		detailItem.CurrentNodes = joinNames(n.names)
+		detailItem.CurrentUsers = joinNames(n.users)
+	}
 	return &v1.FlowInstanceDetailRes{
-		Instance:        instItem(inst, nil, currentNodeNames(ctx, inst)),
+		Instance:        detailItem,
 		FormConf:        formConf,
 		FormData:        inst.FormData,
 		FlowConf:        flowConf,
 		Tasks:           taskItems,
-		Records:         recordItems,
+		Records:         recordItems(records),
 		MyPendingTaskId: myPending,
 		MyCcTaskId:      myCc,
 		RejectTargets:   rejectTargets,
 		CanCancel: (inst.Status == instStatusRunning || inst.Status == instStatusReturned ||
-			inst.Status == instStatusWithdrawn) && inst.StartUserId == uid,
+			inst.Status == instStatusWithdrawn) && isStarter,
 		CanWithdraw: canWithdraw,
 		CanResubmit: (inst.Status == instStatusReturned || inst.Status == instStatusCanceled ||
-			inst.Status == instStatusWithdrawn) && inst.StartUserId == uid,
-		PrevSelfSelects: prevSelfSelects(flowConf, tasks),
+			inst.Status == instStatusWithdrawn) && isStarter,
+		// 催办: 运行中 + 发起人或管理员 (冷却由前端按 lastUrgeAt 倒计时, 后端强校验)
+		CanUrge:         inst.Status == instStatusRunning && (isStarter || isAdmin),
+		LastUrgeAt:      urgeAt,
+		CanComment:      canComment,
+		CanTransfer:     isAdmin && inst.Status == instStatusRunning && pendingApprove > 0,
+		PrevSelfSelects: draftOrPrevSelfSelects(inst, flowConf, tasks),
+		// 节点规则文案: 以发起人视角解析实例快照 (流程图上未到达的节点显示"之后谁来审")
+		NodeTexts: instanceNodeTexts(ctx, flowConf, inst),
 	}, nil
 }
 
@@ -659,7 +809,53 @@ func (s *sFlow) InstanceTerminate(ctx context.Context, in *v1.FlowInstanceTermin
 // urgeCooldown 同一实例两次催办的最小间隔。
 const urgeCooldown = 10 * time.Minute
 
-// InstanceUrge 发起人催办: 通知实例当前全部待办审批人 (同实例 10 分钟内限一次)。
+// lastUrgeAt 实例最近一次催办时间 (无催办记录返回 nil)。
+func lastUrgeAt(ctx context.Context, instanceId uint64) (*gtime.Time, error) {
+	var rec *entity.WfRecord
+	if err := dao.WfRecord.Ctx(ctx).
+		Where("instance_id", instanceId).
+		Where("action", "urge").
+		Order("id DESC").Limit(1).Scan(&rec); err != nil {
+		return nil, err
+	}
+	if rec == nil {
+		return nil, nil
+	}
+	return rec.CreatedAt, nil
+}
+
+// lastUrgeAtBatch 批量取一组运行中实例的最近催办时间 (列表页一次查询, 避免 N+1);
+// 非运行中实例不在结果中。
+func lastUrgeAtBatch(ctx context.Context, rows []*entity.WfInstance) (map[uint64]*gtime.Time, error) {
+	out := make(map[uint64]*gtime.Time, len(rows))
+	ids := make([]uint64, 0, len(rows))
+	for _, r := range rows {
+		if r.Status == instStatusRunning {
+			ids = append(ids, r.Id)
+		}
+	}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	var recs []*entity.WfRecord
+	if err := dao.WfRecord.Ctx(ctx).
+		Fields("instance_id", "created_at").
+		WhereIn("instance_id", ids).
+		Where("action", "urge").
+		Order("id DESC").Scan(&recs); err != nil {
+		return nil, err
+	}
+	// 按 id 倒序扫描, 首次出现即该实例最近一次催办
+	for _, r := range recs {
+		if _, ok := out[r.InstanceId]; !ok {
+			out[r.InstanceId] = r.CreatedAt
+		}
+	}
+	return out, nil
+}
+
+// InstanceUrge 催办: 通知实例当前全部待办审批人 (同实例 10 分钟内限一次)。
+// 发起人可催办自己的流程; 管理员可对任意运行中流程催办 (流程推进受阻时的干预手段)。
 func (s *sFlow) InstanceUrge(ctx context.Context, in *v1.FlowInstanceUrgeReq) (res *v1.FlowInstanceUrgeRes, err error) {
 	uid := contextx.UserId(ctx)
 	if uid == 0 {
@@ -669,8 +865,9 @@ func (s *sFlow) InstanceUrge(ctx context.Context, in *v1.FlowInstanceUrgeReq) (r
 	if err != nil {
 		return nil, err
 	}
-	if inst.StartUserId != uid {
-		return nil, xerror.New(xerror.CodeForbidden, "仅发起人可催办")
+	byAdmin := inst.StartUserId != uid
+	if byAdmin && !contextx.IsManagerAdmin(ctx) {
+		return nil, xerror.New(xerror.CodeForbidden, "仅发起人或管理员可催办")
 	}
 	if inst.Status != instStatusRunning {
 		return nil, xerror.New(xerror.CodeParamInvalid, "流程不在运行中, 无需催办")
@@ -701,13 +898,14 @@ func (s *sFlow) InstanceUrge(ctx context.Context, in *v1.FlowInstanceUrgeReq) (r
 		return nil, xerror.New(xerror.CodeParamInvalid, "当前没有待处理的审批节点")
 	}
 
+	user := contextx.LoginUser(ctx)
+	operatorName := pickName(user.Nickname, user.Username)
 	comment := strings.TrimSpace(in.Comment)
 	if comment == "" {
-		comment = "发起人催办, 请尽快处理"
+		comment = "催办, 请尽快处理"
 	}
 	// wf_record.comment VARCHAR(500), 按列长截断防 INSERT 失败
 	comment = truncateRunes(comment, 500)
-	user := contextx.LoginUser(ctx)
 	if _, err = dao.WfRecord.Ctx(ctx).Data(g.Map{
 		"instance_id":   inst.Id,
 		"task_id":       0,
@@ -715,12 +913,17 @@ func (s *sFlow) InstanceUrge(ctx context.Context, in *v1.FlowInstanceUrgeReq) (r
 		"node_name":     "",
 		"action":        "urge",
 		"operator_id":   uid,
-		"operator_name": pickName(user.Nickname, user.Username),
+		"operator_name": operatorName,
 		"comment":       comment,
 	}).Insert(); err != nil {
 		return nil, xerror.Wrap(xerror.CodeBusinessError, err)
 	}
 
+	// 通知文案区分发起人与管理员: 接收方需知道催办来自谁
+	from := "发起人 " + inst.StartUserName
+	if byAdmin {
+		from = "管理员 " + operatorName
+	}
 	notify := &notifySink{sender: uid, instanceId: inst.Id}
 	seen := map[uint64]bool{}
 	for _, t := range pend {
@@ -730,8 +933,8 @@ func (s *sFlow) InstanceUrge(ctx context.Context, in *v1.FlowInstanceUrgeReq) (r
 		seen[t.AssigneeId] = true
 		notify.add(t.AssigneeId,
 			fmt.Sprintf("催办提醒: %s", inst.Title),
-			fmt.Sprintf("发起人 %s 催办: 「%s」的节点「%s」等待您审批。%s",
-				inst.StartUserName, inst.Title, t.NodeName, urgeNote(comment)))
+			fmt.Sprintf("%s 催办: 「%s」的节点「%s」等待您审批。%s",
+				from, inst.Title, t.NodeName, urgeNote(comment)))
 	}
 	notify.flush(ctx)
 	return &v1.FlowInstanceUrgeRes{}, nil
@@ -840,15 +1043,16 @@ func instanceIds(tasks []*entity.WfTask) []uint64 {
 	return out
 }
 
-// currentNodeNames 实例当前待审批节点名 (顿号分隔, 非运行中为空)。
-func currentNodeNames(ctx context.Context, inst *entity.WfInstance) string {
-	return currentNodeNamesBatch(ctx, []*entity.WfInstance{inst})[inst.Id]
+// nodeSummary 实例当前待审批节点摘要 (列表"当前节点/当前处理人"列)。
+type nodeSummary struct {
+	names []string // 节点名 (按首次到达顺序去重)
+	users []string // 当前待办处理人昵称 (按首次出现顺序去重; 会签为多人)
 }
 
-// currentNodeNamesBatch 批量取一组实例的当前待审批节点名 (列表页一次查询, 避免 N+1)。
-// 只查运行中实例的待办任务, 非运行中实例不在结果中 (取值为空串)。
-func currentNodeNamesBatch(ctx context.Context, rows []*entity.WfInstance) map[uint64]string {
-	out := make(map[uint64]string, len(rows))
+// currentNodeSummaries 批量取一组运行中实例的当前待审批节点名与处理人 (列表页一次查询, 避免 N+1)。
+// 非运行中实例不在结果中。
+func currentNodeSummaries(ctx context.Context, rows []*entity.WfInstance) map[uint64]*nodeSummary {
+	out := make(map[uint64]*nodeSummary, len(rows))
 	running := make([]uint64, 0, len(rows))
 	for _, r := range rows {
 		if r.Status == instStatusRunning {
@@ -866,31 +1070,54 @@ func currentNodeNamesBatch(ctx context.Context, rows []*entity.WfInstance) map[u
 		Order("id ASC").Scan(&tasks); err != nil {
 		return out
 	}
-	// 按实例聚合节点名并按首次到达顺序去重
-	order := map[uint64][]string{}
-	seen := map[uint64]map[string]bool{}
+	grouped := make(map[uint64][]*entity.WfTask, len(running))
 	for _, t := range tasks {
-		if seen[t.InstanceId] == nil {
-			seen[t.InstanceId] = map[string]bool{}
-		}
-		if seen[t.InstanceId][t.NodeName] {
-			continue
-		}
-		seen[t.InstanceId][t.NodeName] = true
-		order[t.InstanceId] = append(order[t.InstanceId], t.NodeName)
+		grouped[t.InstanceId] = append(grouped[t.InstanceId], t)
 	}
-	for id, names := range order {
-		out[id] = joinNames(names)
+	for _, id := range running {
+		if s := summarizeCurrent(instStatusRunning, grouped[id]); s != nil {
+			out[id] = s
+		}
 	}
 	return out
 }
 
-// validateSelfSelects 发起/重提前校验: 节点树中每个"发起人自选"审批节点都已选审批人。
+// summarizeCurrent 按待办审批任务汇总一个实例的当前节点名与处理人 (非运行中返回 nil)。
+// 列表与详情共用, 保证两处"当前节点/当前处理人"口径一致: 委派中的原任务不算待办,
+// 处理人显示代办人; 改派后原处理人不再出现。
+func summarizeCurrent(status int, tasks []*entity.WfTask) *nodeSummary {
+	if status != instStatusRunning {
+		return nil
+	}
+	s := &nodeSummary{}
+	seenNode := map[string]bool{}
+	seenUser := map[uint64]bool{}
+	for _, t := range tasks {
+		if t.NodeType != taskNodeTypeApprove || t.Status != taskStatusPending {
+			continue
+		}
+		if !seenNode[t.NodeName] {
+			seenNode[t.NodeName] = true
+			s.names = append(s.names, t.NodeName)
+		}
+		if t.AssigneeId > 0 && !seenUser[t.AssigneeId] {
+			seenUser[t.AssigneeId] = true
+			s.users = append(s.users, t.AssigneeName)
+		}
+	}
+	return s
+}
+
+// validateSelfSelects 发起/重提前校验: 节点树中每个"发起人自选"节点 (审批与抄送) 都已选人。
 // 缺失时若不拦截, 深层自选节点会在流程推进到它时解析失败, 前一节点的同意永远报错, 实例卡死中途。
 func validateSelfSelects(root *Node, selfSelects map[string][]uint64) error {
 	for cur := root; cur != nil; cur = cur.Child {
-		if cur.Type == nodeTypeApprover && cur.ApproverType == approverTypeSelfSelect && len(selfSelects[cur.Id]) == 0 {
-			return fmt.Errorf("节点「%s」为发起人自选, 请在发起时选择审批人", cur.Name)
+		if isSelfSelectNode(cur) && len(selfSelects[cur.Id]) == 0 {
+			what := "审批人"
+			if cur.Type == nodeTypeCC {
+				what = "抄送人"
+			}
+			return fmt.Errorf("节点「%s」为发起人自选, 请在发起时选择%s", cur.Name, what)
 		}
 		if cur.Type == nodeTypeCondition {
 			for _, br := range cur.Branches {
@@ -906,13 +1133,18 @@ func validateSelfSelects(root *Node, selfSelects map[string][]uint64) error {
 	return nil
 }
 
-// collectSelfSelectIds 收集节点树中所有"发起人自选"节点的 ID。
+// isSelfSelectNode 是否为"发起人自选"节点 (审批/抄送均可自选)。
+func isSelfSelectNode(n *Node) bool {
+	return (n.Type == nodeTypeApprover || n.Type == nodeTypeCC) && n.ApproverType == approverTypeSelfSelect
+}
+
+// collectSelfSelectIds 收集节点树中所有"发起人自选"节点 (审批/抄送) 的 ID。
 func collectSelfSelectIds(root *Node) map[string]bool {
 	out := map[string]bool{}
 	var walk func(n *Node)
 	walk = func(n *Node) {
 		for cur := n; cur != nil; cur = cur.Child {
-			if cur.Type == nodeTypeApprover && cur.ApproverType == approverTypeSelfSelect {
+			if isSelfSelectNode(cur) {
 				out[cur.Id] = true
 			}
 			if cur.Type == nodeTypeCondition {
@@ -956,9 +1188,30 @@ func prevSelfSelects(flowConf string, tasks []*entity.WfTask) map[string][]uint6
 	return out
 }
 
+// instanceNodeTexts 实例详情的节点规则文案 (解析失败不阻断详情, 返回空)。
+func instanceNodeTexts(ctx context.Context, flowConf string, inst *entity.WfInstance) []*v1.FlowPreviewNode {
+	nodes, err := previewNodes(ctx, flowConf, inst)
+	if err != nil {
+		return nil
+	}
+	return nodes
+}
+
+// draftOrPrevSelfSelects 重提/草稿续填弹窗的默认自选人: 草稿取暂存快照, 其余取上一轮实际处理人。
+func draftOrPrevSelfSelects(inst *entity.WfInstance, flowConf string, tasks []*entity.WfTask) map[string][]uint64 {
+	if inst.Status == instStatusDraft {
+		ss, err := parseSelfSelects(inst.SelfSelects)
+		if err != nil {
+			return nil
+		}
+		return ss
+	}
+	return prevSelfSelects(flowConf, tasks)
+}
+
 // instItem 实例转 API 条目; task 为当前用户在该实例上的相关任务 (可为 nil):
-// 回填任务 ID/状态/到达时间, 供列表页展示停留时长、我的处理结果、抄送未读。
-func instItem(r *entity.WfInstance, task *entity.WfTask, currentNodes string) *v1.FlowInstanceItem {
+// 回填任务 ID/状态/到达时间/办理期限 (待办视角) 与我的处理意见/处理时间 (已办视角)。
+func instItem(r *entity.WfInstance, task *entity.WfTask) *v1.FlowInstanceItem {
 	item := &v1.FlowInstanceItem{
 		Id:            r.Id,
 		DefinitionId:  r.DefinitionId,
@@ -969,14 +1222,20 @@ func instItem(r *entity.WfInstance, task *entity.WfTask, currentNodes string) *v
 		Status:        r.Status,
 		StartUserId:   r.StartUserId,
 		StartUserName: r.StartUserName,
-		CurrentNodes:  currentNodes,
 		CreatedAt:     r.CreatedAt,
+		UpdatedAt:     r.UpdatedAt,
 		FinishedAt:    r.FinishedAt,
 	}
 	if task != nil {
 		item.TaskId = task.Id
 		item.TaskStatus = task.Status
 		item.TaskReceiveTime = task.ReceiveTime
+		item.DueTime = task.DueTime
+		// 仅"已处理"的审批任务才有意见/处理时间 (待办行取值为空)
+		if task.Status != taskStatusPending {
+			item.MyComment = task.Comment
+			item.MyActedAt = task.ActedAt
+		}
 	}
 	return item
 }
@@ -1005,6 +1264,7 @@ func taskItem(t *entity.WfTask) *v1.FlowTaskItem {
 func recordItem(r *entity.WfRecord) *v1.FlowRecordItem {
 	return &v1.FlowRecordItem{
 		Id:           r.Id,
+		NodeId:       r.NodeId,
 		NodeName:     r.NodeName,
 		Action:       r.Action,
 		OperatorId:   r.OperatorId,
@@ -1012,6 +1272,15 @@ func recordItem(r *entity.WfRecord) *v1.FlowRecordItem {
 		Comment:      r.Comment,
 		CreatedAt:    r.CreatedAt,
 	}
+}
+
+// recordItems 记录批量转 API 条目。
+func recordItems(rows []*entity.WfRecord) []*v1.FlowRecordItem {
+	out := make([]*v1.FlowRecordItem, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, recordItem(r))
+	}
+	return out
 }
 
 // emptyInstancePage 空结果页。
