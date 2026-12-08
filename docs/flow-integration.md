@@ -34,7 +34,8 @@
 | **超时** | 审批节点可配置 `timeoutHours` 办理期限 + 超时策略 (`remind` 提醒 / `transfer` 自动转办 / `approve` 自动通过): 期限在引擎生成任务时物化为 `wf_task.due_time`, 由定时任务 `flow.timeoutScan` (sys_job 种子, 默认 10 分钟) 扫描处理。提醒每任务一次; 自动转办转给节点配置的 `timeoutTransfer` 用户且转办后不再计时; 自动通过与人工同意共用推进内核 (operator=系统); 被委派任务不代决, 一律降级为提醒 |
 | **加签/减签** | 节点处理人或管理员可调整当前节点人员。**加签**: 追加必要审批人, 节点全部待办转为会签 (原处理人与新加人全员同意才过)——**或签节点加签后同样升级为会签, 此为既定语义** (加签=增加必要审批人, 而非增加可选项), 新任务沿用本轮 receive_time 与既有待办同轮聚合。**减签**: 移除指定待办审批人 (任务置 `5=已作废`, 时间线记 reduce), 至少保留一人; 已同意的不回退, 被移除人收到待办作废通知 |
 | **终止** | 管理员可终止运行中实例: 待办作废、原同意置已失效、实例置 `5=已终止` 并触发 `OnTerminated` 回调 |
-| **催办** | 发起人可对运行中实例催办: 通知当前全部待办审批人, 同实例 10 分钟限一次 |
+| **催办** | 发起人可对运行中实例催办 (管理员可对任意运行中流程催办): 通知当前全部待办审批人, 同实例 10 分钟限一次; 催办只发通知、写一条流转记录, 不改变流程走向 |
+| **评论** | 发起人 / 在该实例上有过审批或抄送任务的人 / 管理员可在实例下评论 (1–500 字): 只追加流转记录并通知发起人与当前审批人, 不改变流程走向 |
 | **并发安全** | 同意/驳回/撤销/撤回/重提/转办/委派/委派处理/终止/加签/减签/超时处理在事务内先对实例行 `SELECT ... FOR UPDATE` 串行化, 并以条件更新 (仅待办状态可处理) 防止双击双推进; 同意/转办对签核方式**锁后重读**——并发加签把节点升级为会签后再同意, 仍按会签语义等待全员, 不会按旧或签快照作废同伴推进 |
 | **回调时机** | 状态回调在数据库事务提交后"尽力"调用(失败仅记日志), **业务侧须幂等** |
 | **部门主管** | 从发起人所在组织起逐级向上找挂「主管岗」的用户(跳过发起人), 到根仍无则发起失败并报错 |
@@ -52,7 +53,7 @@
 
 ```sql
 ALTER TABLE biz_leave ADD COLUMN flow_status TINYINT NOT NULL DEFAULT 0
-  COMMENT '审批状态:0=审批中,1=已通过,2=被退回,3=已撤销';
+  COMMENT '审批状态:0=审批中,1=已通过,2=被退回,3=已撤销,4=已终止';
 ```
 
 ### 第 3 步: 业务代码发起流程
@@ -99,27 +100,28 @@ func Submit(ctx context.Context, leaveId, userId uint64) error {
 ### 第 4 步: 注册状态回调
 
 ```go
-// 同包 init() 中注册 (flow_key 与流程定义一致)
+// 同包 init() 中注册 (flow_key 与流程定义一致)。回调签名带 ctx: 透传租户上下文,
+// 回写时用 context.WithoutCancel(ctx) —— 隔离表拿 context.Background() 写入会被 fail-close。
 func init() {
     flow.RegisterBizListener("biz_leave", flow.BizListener{
-        OnApproved: func(instanceId, bizId uint64) { // 全部节点通过
-            _, _ = dao.BizLeave.Ctx(context.Background()).
+        OnApproved: func(ctx context.Context, instanceId, bizId uint64) { // 全部节点通过
+            _, _ = dao.BizLeave.Ctx(context.WithoutCancel(ctx)).
                 Where("id", bizId).Data(g.Map{"flow_status": 1}).Update()
         },
-        OnReturned: func(instanceId, bizId uint64) { // 被驳回退回发起人(可能重提)
-            _, _ = dao.BizLeave.Ctx(context.Background()).
+        OnReturned: func(ctx context.Context, instanceId, bizId uint64) { // 被驳回退回发起人(可能重提)
+            _, _ = dao.BizLeave.Ctx(context.WithoutCancel(ctx)).
                 Where("id", bizId).Data(g.Map{"flow_status": 2}).Update()
         },
-        OnWithdrawn: func(instanceId, bizId uint64) { // 发起人撤回(可重提; 撤回≈退回, 未注册时回退 OnReturned)
-            _, _ = dao.BizLeave.Ctx(context.Background()).
+        OnWithdrawn: func(ctx context.Context, instanceId, bizId uint64) { // 发起人撤回(可重提; 撤回≈退回, 未注册时回退 OnReturned)
+            _, _ = dao.BizLeave.Ctx(context.WithoutCancel(ctx)).
                 Where("id", bizId).Data(g.Map{"flow_status": 2}).Update()
         },
-        OnCanceled: func(instanceId, bizId uint64) { // 发起人撤销
-            _, _ = dao.BizLeave.Ctx(context.Background()).
+        OnCanceled: func(ctx context.Context, instanceId, bizId uint64) { // 发起人撤销
+            _, _ = dao.BizLeave.Ctx(context.WithoutCancel(ctx)).
                 Where("id", bizId).Data(g.Map{"flow_status": 3}).Update()
         },
-        OnTerminated: func(instanceId, bizId uint64) { // 管理员终止 (可选)
-            _, _ = dao.BizLeave.Ctx(context.Background()).
+        OnTerminated: func(ctx context.Context, instanceId, bizId uint64) { // 管理员终止 (可选)
+            _, _ = dao.BizLeave.Ctx(context.WithoutCancel(ctx)).
                 Where("id", bizId).Data(g.Map{"flow_status": 4}).Update()
         },
     })
@@ -132,7 +134,7 @@ func init() {
 // 按 (flowKey, bizId) 取最新实例 (拿实时状态/当前节点)
 inst, err := flow.BizInstance(ctx, "biz_leave", leaveId)
 if err == nil {
-    _ = inst.Status        // 1=运行中 2=已通过 6=已退回待重提 4=已撤销
+    _ = inst.Status        // 1=运行中 2=已通过 6=已退回待重提 7=已撤回待重提 4=已撤销 5=已终止
     _ = inst.CurrentNodeIds
 }
 ```
@@ -154,6 +156,17 @@ if err == nil {
 岗位维护入口: 「系统管理 → 岗位管理」——建岗位(勾选"主管岗"即为部门主管解析依据),
 在"成员"里指派用户并选择组织(同一岗位可在不同组织各派人)。
 
+**节点级配置速查** (设计器里点节点设置, 存在流程定义的 `flowConf` 节点 JSON 上):
+
+| 配置 | 位置 / 字段 | 语义 |
+|---|---|---|
+| 发起权限范围 | 发起节点 `startScope`: `all`(默认) / `user` 指定成员 / `role` 指定角色 | **只约束审批中心的人工发起入口** (「发起申请」下拉、`POST /flow/instances`、存草稿、流程预览); 业务模块经 `StartForBiz` 发起不受此限, 由业务自己的权限 (如 `biz:leave:submit`) 控制。配置不合法时发布即被拦截; 管理员不受范围限制 |
+| 免自审 | 审批节点 `autoPass: initiator` | 审批人解析出来恰好是发起人本人时, 这一票由系统自动通过 (记一条 `autoApprove` 流转); 剔除后节点没人了则整个节点直接通过。用于"申请人恰好是主管/财务"的流程不会卡在自己手里 |
+| 办理期限 | 审批节点 `timeoutHours` + `timeoutAction` (`remind`/`transfer`/`approve`) + `timeoutTransfer` | 见上文「超时」一行; 由定时任务 `flow.timeoutScan` 驱动, 部署时确认该 job 已启用 |
+
+流程预览接口 `GET /flow/definitions/{id}/preview` 返回上述规则**按当前登录用户解析后**的文案
+(如部门主管 → 具体人), 发起弹窗右侧的「审批流程」步骤清单就是用它渲染的, 业务页无需关心。
+
 ## 五、常见问题
 
 - **发起报"仅已发布流程可发起"**: 定义还停在草稿, 在流程定义页点「发布」。
@@ -161,6 +174,12 @@ if err == nil {
   到「岗位管理」给相应组织指派主管岗成员。
 - **重提会不会换审批人**: 自选节点会预填上一轮选择(可改); 其余类型按规则重新解析
   (角色/岗位成员变化会反映到新一轮)。
+- **设了"发起权限范围", 业务页面提交会不会被拦**: 不会。范围只管审批中心的人工发起;
+  业务发起走 `StartForBiz`, 权限由业务接口自己把关。
+- **撤回和撤销业务侧怎么区分**: 撤回 → `OnWithdrawn` (未注册时回退 `OnReturned`), 单据回到
+  "可修改重提"; 撤销 → `OnCanceled`, 终态。两者撤销/撤回后**都可以重新提交** (复用同一实例)。
+- **统计/导出/批量同意要不要业务接入**: 不用。它们都作用在流程实例上 (审批中心 / 实例管理页),
+  与业务表无关; 业务列表需要"待我审批"标记时见 flow-frontend.md 第五节。
 - **回调没触发?**: 回调在事务提交后异步尽力调用, 须保证进程存活; 业务处理请做幂等
   (以 bizId+状态为准, 重复回调不产生副作用)。
 
@@ -173,7 +192,7 @@ if err == nil {
 | 环节 | 位置 |
 |---|---|
 | 业务表 (含 `flow_status`/`flow_instance` 冗余列) | `manifest/sql/init.sql` 模块段 (演示定义/授权另见 `manifest/sql/demo/p016_biz_leave_demo.sql`) |
-| 回调注册 (四回调写回 `flow_status`) | `server/internal/logic/leave/leave.go` 的 `init()` |
+| 回调注册 (五个回调写回 `flow_status`) | `server/internal/logic/leave/leave.go` 的 `init()` |
 | 发起 + 退回/撤销后重提 (复用实例) | 同文件 `LeaveSubmit` (`flow.StartForBiz` / `InstanceResubmit`) |
 | 撤销 (转调引擎) | 同文件 `LeaveCancel` (`InstanceCancel`, 状态由 `OnCanceled` 回调写回) |
 | 前端页面 (列表/业务表单 drawer/状态列/审批跳转) | `web_src/app/pages/biz/leave/index.vue` + `composables/useApi/leave.ts` |

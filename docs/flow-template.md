@@ -154,16 +154,18 @@ func init() {
 	service.RegisterLeave(&sLeave{})
 	// 状态回调: 引擎事务提交后同步尽力调用, 业务侧必须幂等
 	flow.RegisterBizListener(flowKeyLeave, flow.BizListener{
-		OnApproved:   func(instanceId, bizId uint64) { writeBackFlowStatus(instanceId, bizId, flowStatusApproved) },
-		OnReturned:   func(instanceId, bizId uint64) { writeBackFlowStatus(instanceId, bizId, flowStatusReturned) },
-		OnCanceled:   func(instanceId, bizId uint64) { writeBackFlowStatus(instanceId, bizId, flowStatusCanceled) },
-		OnTerminated: func(instanceId, bizId uint64) { writeBackFlowStatus(instanceId, bizId, flowStatusTermed) },
+		OnApproved:   func(ctx context.Context, instanceId, bizId uint64) { writeBackFlowStatus(ctx, instanceId, bizId, flowStatusApproved) },
+		OnReturned:   func(ctx context.Context, instanceId, bizId uint64) { writeBackFlowStatus(ctx, instanceId, bizId, flowStatusReturned) },
+		OnWithdrawn:  func(ctx context.Context, instanceId, bizId uint64) { writeBackFlowStatus(ctx, instanceId, bizId, flowStatusReturned) }, // 撤回≈退回: 单据回到可修改重提态
+		OnCanceled:   func(ctx context.Context, instanceId, bizId uint64) { writeBackFlowStatus(ctx, instanceId, bizId, flowStatusCanceled) },
+		OnTerminated: func(ctx context.Context, instanceId, bizId uint64) { writeBackFlowStatus(ctx, instanceId, bizId, flowStatusTermed) },
 	})
 }
 
-// 回写幂等: 按 (bizId, instanceId) 定位 —— 旧实例的迟到回调不覆盖新实例状态
-func writeBackFlowStatus(instanceId, bizId uint64, status int) {
-	_, err := dao.BizLeave.Ctx(context.Background()).
+// 回写幂等: 按 (bizId, instanceId) 定位 —— 旧实例的迟到回调不覆盖新实例状态。
+// ctx 用 WithoutCancel 透传 (保住租户维度): 隔离表拿 context.Background() 写入会被租户驱动 fail-close。
+func writeBackFlowStatus(ctx context.Context, instanceId, bizId uint64, status int) {
+	_, err := dao.BizLeave.Ctx(context.WithoutCancel(ctx)).
 		Where("id", bizId).Where("flow_instance", instanceId).
 		Data(g.Map{"flow_status": status}).Update()
 	if err != nil { /* g.Log().Warningf ... */ }
