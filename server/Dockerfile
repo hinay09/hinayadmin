@@ -1,5 +1,5 @@
 # ---- 构建阶段 ----
-FROM golang:1.26-alpine AS builder
+FROM golang:1.27.5-alpine AS builder
 
 # 国内加速: apk 换阿里云源, go mod 走七牛代理
 RUN sed -i 's#https://dl-cdn.alpinelinux.org#https://mirrors.aliyun.com#g' /etc/apk/repositories \

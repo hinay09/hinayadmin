@@ -2,7 +2,7 @@
 
 通用后台管理系统脚手架, 前后端分离架构。
 
-- 后端: Go 1.26 + GoFrame v2.10 + MySQL (默认; 可切换 PostgreSQL/SQLite/达梦 DM8/SQL Server/Oracle/ClickHouse) + Redis + JWT + Casbin v2
+- 后端: Go 1.27.5 + GoFrame v2.10 + MySQL (默认; 可切换 PostgreSQL/SQLite/达梦 DM8/SQL Server/Oracle/ClickHouse) + Redis + JWT + Casbin v2
 - 前端: Nuxt 4 + Vue 3 + Element Plus + Pinia + ECharts (TypeScript)
 
 > [!WARNING]
@@ -21,6 +21,7 @@
 - 登录图形验证码: 登录/注册公开入口人机挑战 (base64Captcha 数学算式, 答案存 Redis 一次性消费, 单 IP 限流; `sys.captcha_enable` 全局配置开关)
 - Casbin **双维度** 权限校验 (菜单维度 `menu:<id>` + API 维度 `path/method`)
 - 全局限流: 按客户端 IP 的内存令牌桶 (`ratelimit.*` 配置, 默认 100 req/s + 200 突发), 超限 429
+- 认证前请求守卫 (`securityGuard.*`): 拦截危险方法、路径穿越、非法/多层编码、超长 URL/请求体及查询串高置信度 SQL 注入/XSS 载荷; 正文不做 SQL/XSS 正则匹配, 避免误伤富文本与代码
 - 动态侧边栏菜单 + 前端 `v-permission` 按钮级权限
 - 菜单搜索: 顶栏放大镜 / Ctrl+K 唤起, 按名称/路径/所属目录模糊过滤当前用户可见菜单 (多词空格分隔 AND 匹配, 命中高亮, ↑↓+Enter 键盘跳转), 空关键词展示最近访问快捷入口; 纯客户端过滤不新增接口
 - 多标签页管理: 已访问页面标签化 (KeepAlive 按标签缓存, 状态保留) + 右键菜单 (刷新/关闭当前/关闭其他/关闭全部), 仪表盘固定标签
@@ -50,7 +51,7 @@
 - 登录日志 (登录成功/失败异步落库, 记录 IP/UA/失败原因, 按条删除)
 - 统一软删除规范: 所有核心表带 `deleted_at`
 - 统一响应协议 `{ code, message, data }`
-- 中间件链: CORS / RequestId / 全局限流 / 安全响应头 / 操作日志 / 访问日志 / JWT 鉴权 / Casbin 权限
+- 中间件链: CORS / RequestId / 全局限流 / 安全响应头 / 请求守卫 / 操作日志 / 访问日志 / JWT 鉴权 / Casbin 权限
 - 代码生成器 (CLI + 网页版): 见下方「CRUD 代码生成」
 - GoFrame 工程化分层: `api -> controller -> service -> logic -> dao` (gen ctrl / gen dao / gen service)
 - 自由审批流: 表单/流程可视化设计器, 发起/撤回/撤销/审批/驳回/转办/委派/加签/减签/中止/催办, 会签与或签, 审批人支持指定岗位与部门主管解析, 审批中心 (我的审批 / 实例管理); 业务审批标准模板见 `docs/flow-template.md` (内置请假申请 Demo)。审批**表单设计器与代码生成共用同一拖拽壳** (`FormDesignerShell`): 左组件库拖入画布/拖动排序/属性面板, 控件含 单行/多行/数字/开关(1|0)/静态单选/日期/图片/附件 + **字典下拉** (字典编码, 选项走字典管理) 与 **关联下拉** (关联模块, 选项走目标模块 /all), 字典/关联选项在发起与审批时动态加载, 条件分支可直接引用其值; 已有定义的 form_conf 向后兼容
@@ -510,10 +511,11 @@ casbin:
 
 ## 鉴权与权限模型
 
-请求链路 (见 [`internal/cmd/cmd.go`](server/internal/cmd/cmd.go) 与 [`internal/middleware/middleware.go`](server/internal/middleware/middleware.go)):
+请求链路 (见 [`internal/cmd/cmd.go`](server/internal/cmd/cmd.go)、[`internal/middleware/middleware.go`](server/internal/middleware/middleware.go) 与 [`internal/middleware/request_guard.go`](server/internal/middleware/request_guard.go)):
 
 ```
-CORS -> RequestId -> MiddlewareHandlerResponse -> Auth -> Casbin -> Controller
+CORS -> RequestId -> RateLimit -> SecurityHeaders -> RequestGuard
+     -> OperationLog -> AccessLog -> MiddlewareHandlerResponse -> Auth -> Casbin -> Controller
 ```
 
 - **Auth**: 解析 JWT, 校验 Redis 黑名单, 写入 LoginUser 到 ctx; 命中 `publicPaths` (如 `/auth/login`) 直接放行。

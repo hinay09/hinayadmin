@@ -11,6 +11,11 @@ server:
   dumpRouterMap: false
   accessLogEnabled: true
   errorLogEnabled: true
+  readTimeout: 30s
+  idleTimeout: 60s
+  maxHeaderBytes: 16kb
+  clientMaxBodySize: 22m
+  formParsingMemory: 1m
 
 # https://goframe.org/docs/core/glog-config
 logger:
@@ -47,6 +52,15 @@ ratelimit:
   enable: true
   rate: 100     # 每秒允许请求数(令牌补充速率)
   burst: 200    # 突发上限(桶容量)
+
+# 认证前请求守卫 (修改需重启)
+# 拦截危险方法、路径穿越、非法编码、超长URL及查询串中的高置信度SQLi/XSS载荷。
+# 普通请求与multipart请求分别限制Content-Length；服务器另以clientMaxBodySize限制实际读取量。
+securityGuard:
+  enable: true
+  maxUrlBytes: 8192
+  maxBodyBytes: 2097152
+  uploadMaxBodyBytes: 23068672
 
 # 网页版代码生成 (information_schema 读表 + 预览/zip 下载/直写源码树)
 # 安全开关: 默认关闭; 直写要求服务实例运行于源码目录, 容器内自动拒绝。

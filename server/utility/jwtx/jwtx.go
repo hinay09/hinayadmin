@@ -104,11 +104,14 @@ func Parse(ctx context.Context, tokenStr string) (*Claims, error) {
 	}
 	claims := &Claims{}
 	tk, err := jwt.ParseWithClaims(tokenStr, claims, func(t *jwt.Token) (any, error) {
-		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
+		if t.Method != jwt.SigningMethodHS256 {
 			return nil, gerror.New("unexpected signing method")
 		}
 		return []byte(c.Secret), nil
-	})
+	},
+		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
+		jwt.WithIssuer(c.Issuer),
+	)
 	if err != nil {
 		return nil, err
 	}

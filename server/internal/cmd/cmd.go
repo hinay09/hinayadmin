@@ -74,6 +74,7 @@ var Main = gcmd.Command{
 				middleware.RequestId,
 				middleware.RateLimit,
 				middleware.SecurityHeaders,
+				middleware.RequestGuard,
 				middleware.OperationLog,
 				middleware.AccessLog,
 				ghttp.MiddlewareHandlerResponse,

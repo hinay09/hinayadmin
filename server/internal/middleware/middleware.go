@@ -83,13 +83,20 @@ func SecurityHeaders(r *ghttp.Request) {
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+	h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'")
+	h.Set("Cross-Origin-Resource-Policy", "same-origin")
+	h.Set("Cache-Control", "no-store")
 	r.Middleware.Next()
 }
 
+var requestIDPattern = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
+
 // RequestId 注入 RequestId 到 ctx 与响应头, 便于链路追踪。
+// 外部ID仅接受可打印的安全字符，避免响应头与日志注入。
 func RequestId(r *ghttp.Request) {
 	id := r.Header.Get("X-Request-Id")
-	if id == "" {
+	if !requestIDPattern.MatchString(id) {
 		id = guid.S()
 	}
 	// 双写: ghttp request 级 + 标准 context.WithValue

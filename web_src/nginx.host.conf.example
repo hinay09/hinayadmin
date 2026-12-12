@@ -28,6 +28,9 @@ server {
 
     # 与容器层一致的请求体上限: 上传经 /api 中转, 默认 1m 会 413
     client_max_body_size 20m;
+    client_header_timeout 15s;
+    client_body_timeout 30s;
+    keepalive_timeout 60s;
 
     # 消息 SSE 事件流: 长连接, 两层都要关代理缓冲并放宽读超时,
     # 真机层漏配会在默认 60s 读超时处断流

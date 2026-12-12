@@ -8,6 +8,11 @@ server:
   dumpRouterMap: false
   accessLogEnabled: true
   errorLogEnabled: true
+  readTimeout: 30s
+  idleTimeout: 60s
+  maxHeaderBytes: 16kb
+  clientMaxBodySize: 22m
+  formParsingMemory: 1m
 
 logger:
   level : "all"
