@@ -189,10 +189,16 @@ func cleanLogBefore(ctx context.Context, table, params string, defaultDays int) 
 
 // SweepTenants 平台级任务逐租户巡检 (导出供 flow 超时扫描等平台级处理器复用): 多租户开启时遍历全部启用且未到期租户
 // (含平台租户) 逐个构造注入 ctx 执行 fn; 关闭时以平台语境执行一次。
+// 租户边界: 只有平台租户 (tenant_id=1 / 无租户上下文) 发起的任务才逐租户巡检;
+// 归属其他租户的任务只在其本租户上下文执行一次 —— 否则租户级清理任务会
+// 跨租户删除全部租户的日志 (当前任务菜单仅平台可授, 此为防御性边界)。
 // fn 内的 A 类表操作天然限界在当前巡检租户 (§6-job 遍历多租户的平台级任务)。
 func SweepTenants(ctx context.Context, fn func(ctx context.Context, tid uint64) error) error {
 	if !tenantx.Enabled(ctx) {
 		return fn(ctx, consts.TenantPlatformId)
+	}
+	if tid := contextx.TenantId(ctx); tid > 0 && tid != consts.TenantPlatformId {
+		return fn(ctx, tid)
 	}
 	tenants, err := service.Tenant().ActiveTenantLites(ctx)
 	if err != nil {

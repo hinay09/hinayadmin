@@ -46,13 +46,18 @@ func closureOf(menus []MenuLite, granted map[uint64]struct{}) map[uint64]struct{
 			addDesc(id)
 		}
 	}
-	// 向上补祖先 (树渲染完整性)
+	// 向上补祖先 (树渲染完整性); visited 防父链成环 (脏数据) 死循环
 	for id := range out {
 		p, ok := byId[id]
 		if !ok {
 			continue
 		}
+		seen := map[uint64]struct{}{id: {}}
 		for p.ParentId != 0 {
+			if _, dup := seen[p.ParentId]; dup {
+				break
+			}
+			seen[p.ParentId] = struct{}{}
 			if _, ok := byId[p.ParentId]; !ok {
 				break
 			}
@@ -87,7 +92,12 @@ func isPlatformExclusive(menus []MenuLite, id uint64) bool {
 		byId[m.Id] = m
 	}
 	cur, ok := byId[id]
+	seen := map[uint64]struct{}{} // visited 防父链成环 (脏数据) 死循环
 	for ok {
+		if _, dup := seen[cur.Id]; dup {
+			return false
+		}
+		seen[cur.Id] = struct{}{}
 		if _, ex := platformExclusiveMenus[cur.Id]; ex {
 			return true
 		}

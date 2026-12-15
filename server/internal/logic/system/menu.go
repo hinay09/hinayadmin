@@ -131,6 +131,18 @@ func (s *sMenu) Update(ctx context.Context, req *v1.MenuUpdateReq) (res *v1.Menu
 	if verr := guardPlatformCatalog(ctx); verr != nil {
 		return nil, verr
 	}
+	// 父链成环校验: parent_id 为自身或后代即拒绝 —— 成环菜单会让授权集闭包/
+	// 平台专属判定等父链回溯死循环 (goroutine 挂死 CPU 100%)。
+	if req.ParentId != 0 {
+		if req.ParentId == req.Id {
+			return nil, xerror.New(xerror.CodeParamInvalid, "父菜单不能是自身")
+		}
+		if cyc, cerr := s.parentChainHitsSelf(ctx, req.Id, req.ParentId); cerr != nil {
+			return nil, xerror.Wrap(xerror.CodeBusinessError, cerr)
+		} else if cyc {
+			return nil, xerror.New(xerror.CodeParamInvalid, "父菜单不能选择自身的后代")
+		}
+	}
 	if _, err = dao.SysMenu.Ctx(ctx).Where("id", req.Id).Data(g.Map{
 		"parent_id": req.ParentId, "name": req.Name, "type": req.Type,
 		"path": req.Path, "component": req.Component, "icon": req.Icon,
@@ -140,6 +152,35 @@ func (s *sMenu) Update(ctx context.Context, req *v1.MenuUpdateReq) (res *v1.Menu
 		return nil, xerror.Wrap(xerror.CodeBusinessError, err)
 	}
 	return &v1.MenuUpdateRes{}, nil
+}
+
+// parentChainHitsSelf 沿 newParentId 的父链上溯, 命中 id 即成环 (newParentId 是 id 的后代)。
+// 回溯带 visited: 存量脏数据成环时查询自身也不能死循环。
+func (s *sMenu) parentChainHitsSelf(ctx context.Context, id, newParentId uint64) (bool, error) {
+	var rows []*model.SysMenu
+	if err := dao.SysMenu.Ctx(ctx).Fields("id, parent_id").Where("deleted_at IS NULL").Scan(&rows); err != nil {
+		return false, err
+	}
+	byId := make(map[uint64]uint64, len(rows))
+	for _, m := range rows {
+		byId[m.Id] = m.ParentId
+	}
+	seen := map[uint64]struct{}{}
+	for cur := newParentId; cur != 0; {
+		if cur == id {
+			return true, nil
+		}
+		if _, dup := seen[cur]; dup {
+			return false, nil
+		}
+		seen[cur] = struct{}{}
+		next, ok := byId[cur]
+		if !ok {
+			return false, nil
+		}
+		cur = next
+	}
+	return false, nil
 }
 
 // Delete 软删除 (含子节点检查)。

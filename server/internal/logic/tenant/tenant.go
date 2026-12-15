@@ -29,6 +29,7 @@ import (
 	"hinay.cn/admin/internal/dao"
 	"hinay.cn/admin/internal/logic/casbinx"
 	"hinay.cn/admin/internal/model"
+	"hinay.cn/admin/internal/pwdpolicy"
 	"hinay.cn/admin/internal/service"
 	"hinay.cn/admin/utility/contextx"
 	"hinay.cn/admin/utility/password"
@@ -198,6 +199,12 @@ func (s *sTenant) Create(ctx context.Context, req *v1.TenantCreateReq) (res *v1.
 	pwdPlain := req.AdminPassword
 	if pwdPlain == "" {
 		pwdPlain = "123456"
+	}
+	// 与管理员代建账号 (system/user.go) 同口径: 初始密码必须过密码策略 ——
+	// 默认 "123456" 仅在默认策略下可用, 平台提高复杂度要求后需显式提供合规密码;
+	// must_change_pwd=1 的首登强制改密仍是兜底, 不替代策略校验。
+	if perr := pwdpolicy.Validate(ctx, pwdPlain); perr != nil {
+		return nil, perr
 	}
 	hash, herr := password.Hash(pwdPlain)
 	if herr != nil {
