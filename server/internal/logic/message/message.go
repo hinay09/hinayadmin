@@ -270,10 +270,17 @@ func (s *sMessage) PrivateCreate(ctx context.Context, in *v1.MessagePrivateCreat
 // (deleted_at 走 Data 字段, 注入器在 condition 追加租户限界)。
 func (s *sMessage) Delete(ctx context.Context, in *v1.MessageDeleteReq) (res *v1.MessageDeleteRes, err error) {
 	err = dao.BizMessage.Transaction(ctx, func(ctx context.Context, tx gdb.TX) error {
-		if _, ie := dao.BizMessage.Ctx(ctx).
+		// 主表软删走 dao (注入器自动追加租户限界); 跨租户 id 命中 0 行时必须中止,
+		// 否则 target/read 子表 (无 tenant_id, 不受注入器保护) 会被按 message_id 裸删,
+		// 形成跨租户删除他租户消息已读/定向关系的通道。
+		ur, ie := dao.BizMessage.Ctx(ctx).
 			Where("id", in.Id).
-			Data(g.Map{"deleted_at": gtime.Now()}).Update(); ie != nil {
+			Data(g.Map{"deleted_at": gtime.Now()}).Update()
+		if ie != nil {
 			return ie
+		}
+		if n, _ := ur.RowsAffected(); n == 0 {
+			return xerror.New(xerror.CodeBusinessError, "消息不存在或无权删除")
 		}
 		if _, ie := tx.Model("biz_message_target").Ctx(ctx).Where("message_id", in.Id).Delete(); ie != nil {
 			return ie

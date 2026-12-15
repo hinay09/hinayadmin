@@ -142,9 +142,15 @@ func (s *sConfig) All(ctx context.Context, _ *v1.ConfigAllReq) (res *v1.ConfigAl
 	}
 	merged := configx.BuildEffectiveAll(meta, base)
 
-	// 转为 key-value map: 租户视角仅白名单键
+	// 转为 key-value map: 仅下发 sys.* 站点/策略键 (前端 config store 只消费该前缀)。
+	// notify/webhook、file.storage、sms、ai 等基础设施配置含凭据与内网地址
+	// (webhook token 就嵌在 URL query 里), 本接口面向全体登录用户, 一律不下发;
+	// 租户视角维持原白名单语义 (OverrideAllowed 本就是 sys.* 子集)。
 	list := make(g.Map, len(merged)+1)
 	for key, m := range merged {
+		if !strings.HasPrefix(key, "sys.") {
+			continue
+		}
 		if tenantView && !configx.OverrideAllowed(key) {
 			continue
 		}

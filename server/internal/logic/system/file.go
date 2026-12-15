@@ -210,7 +210,7 @@ func (s *sFile) Presign(ctx context.Context, req *v1.FilePresignReq) (res *v1.Fi
 	}
 
 	key := storage.NewKey(ctx, ext)
-	uploadURL, err := st.PresignPut(ctx, key, contentType)
+	uploadURL, err := st.PresignPut(ctx, key, contentType, req.Size)
 	if err != nil {
 		return nil, xerror.Wrap(xerror.CodeBusinessError, err)
 	}
@@ -264,6 +264,12 @@ func (s *sFile) PresignConfirm(ctx context.Context, req *v1.FilePresignConfirmRe
 	if size > maxUploadSize {
 		go func() { _ = st.Delete(context.Background(), key) }()
 		return nil, xerror.New(xerror.CodeBusinessError, "文件大小不能超过 20MB")
+	}
+	// 内容类型复核: 直传不经过服务端嗅探, S3 保存的 Content-Type 由客户端携带,
+	// 危险类型 (html/svg/xml) 在此拦截并回收对象, 堵住 presign 之后的绕过路径。
+	if dangerousContentTypes[mimeutil.Base(objCT)] {
+		go func() { _ = st.Delete(context.Background(), key) }()
+		return nil, xerror.New(xerror.CodeBusinessError, "不支持的文件类型: "+mimeutil.Base(objCT))
 	}
 
 	// 幂等: 网络重试导致重复确认时直接返回已有记录

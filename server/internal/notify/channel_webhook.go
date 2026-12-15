@@ -50,6 +50,10 @@ func (w *webhookChannel) Enabled(cfg map[string]string) bool {
 
 func (w *webhookChannel) Send(ctx context.Context, cfg map[string]string, msg OutMessage) error {
 	endpoint := strings.TrimSpace(cfg["notify.webhook."+w.kind+".url"])
+	// 出站地址校验: 仅允许 https 官方机器人域名, 防配置面被改成内网/元数据地址 (SSRF)
+	if err := checkWebhookURL(w.kind, endpoint); err != nil {
+		return err
+	}
 	if w.kind == "dingtalk" {
 		if secret := strings.TrimSpace(cfg["notify.webhook.dingtalk.secret"]); secret != "" {
 			endpoint = signDingTalk(endpoint, secret)
@@ -83,7 +87,32 @@ func signDingTalkAt(endpoint, secret string, ts int64) string {
 	return endpoint + sep + "timestamp=" + strconv.FormatInt(ts, 10) + "&sign=" + sign
 }
 
+// webhookAllowedHosts 各渠道允许的官方机器人域名 (精确匹配, 不含子域通配 —
+// 官方地址固定, 通配只会扩大攻击面)。
+var webhookAllowedHosts = map[string][]string{
+	"dingtalk": {"oapi.dingtalk.com"},
+	"wecom":    {"qyapi.weixin.qq.com"},
+}
+
+// checkWebhookURL 校验出站 webhook 地址: 必须 https 且 host 在渠道白名单内,
+// 防配置被改成内网地址/云元数据地址形成 SSRF 通道。
+func checkWebhookURL(kind, raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		return fmt.Errorf("webhook 地址必须是合法的 https URL")
+	}
+	host := strings.ToLower(u.Hostname())
+	for _, h := range webhookAllowedHosts[kind] {
+		if host == h {
+			return nil
+		}
+	}
+	return fmt.Errorf("webhook 地址域名不在白名单内 (kind=%s)", kind)
+}
+
 // postWebhook POST JSON 并校验平台 errcode。
+// 非 200/业务错误码只回状态与 errcode, 不回显响应体 —— 响应内容可能来自
+// 被误配的第三方端点, 原样写日志会成为内网探测信息的回传通道。
 func postWebhook(ctx context.Context, endpoint string, payload []byte) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
@@ -97,14 +126,14 @@ func postWebhook(ctx context.Context, endpoint string, payload []byte) error {
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(body))
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	var out struct {
 		ErrCode int    `json:"errcode"`
 		ErrMsg  string `json:"errmsg"`
 	}
 	if jerr := json.Unmarshal(body, &out); jerr == nil && out.ErrCode != 0 {
-		return fmt.Errorf("errcode=%d: %s", out.ErrCode, out.ErrMsg)
+		return fmt.Errorf("errcode=%d", out.ErrCode)
 	}
 	return nil
 }

@@ -32,6 +32,7 @@ import (
 	"hinay.cn/admin/internal/pwdpolicy"
 	"hinay.cn/admin/internal/service"
 	"hinay.cn/admin/utility/contextx"
+	"hinay.cn/admin/utility/demox"
 	"hinay.cn/admin/utility/password"
 	"hinay.cn/admin/utility/response"
 	"hinay.cn/admin/utility/tenantx"
@@ -159,6 +160,9 @@ func (s *sTenant) Create(ctx context.Context, req *v1.TenantCreateReq) (res *v1.
 	ctx, err = guard(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if gerr := demox.Guard(ctx); gerr != nil {
+		return nil, gerr // demo 模式拦截建租户 (会写入带已知默认密码的管理员账号)
 	}
 	// code 全局唯一预检 (软删行已改写 code, 活行查重即可)
 	if n, _ := dao.SysTenant.Ctx(ctx).Where("code", req.Code).Where("deleted_at IS NULL").Count(); n > 0 {

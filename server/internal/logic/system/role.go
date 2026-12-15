@@ -296,7 +296,9 @@ func guardRoleMenuAuthSet(ctx context.Context, role *model.SysRole, menuIds []ui
 	}
 	closure, err := service.Tenant().EffectiveMenuClosure(ctx, tid)
 	if err != nil || closure == nil {
-		return nil // 查询失败不放大拦截 (Casbin 仍按 p 行判定), 平台租户豁免
+		// 查询失败必须 fail-close: 放行会把闭包外的菜单/平台 API 写进本租户
+		// casbin p 行, 瞬时 DB 故障即成越权窗口
+		return xerror.Wrap(xerror.CodeBusinessError, err, "租户授权集查询失败, 请稍后重试")
 	}
 	for _, mid := range menuIds {
 		if _, ok := closure[mid]; !ok {
@@ -318,7 +320,7 @@ func guardRoleApiAuthSet(ctx context.Context, apis []casbinx.ApiPolicy) error {
 	}
 	closure, err := service.Tenant().EffectiveMenuClosure(ctx, tid)
 	if err != nil || closure == nil {
-		return nil
+		return xerror.Wrap(xerror.CodeBusinessError, err, "租户授权集查询失败, 请稍后重试") // fail-close, 与菜单圈定同口径
 	}
 	for _, a := range apis {
 		row, qerr := dao.SysApi.Ctx(contextx.WithoutTenant(ctx)).

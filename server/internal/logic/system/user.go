@@ -157,6 +157,9 @@ func (s *sUser) Detail(ctx context.Context, req *v1.UserDetailReq) (res *v1.User
 
 // Create 新增。
 func (s *sUser) Create(ctx context.Context, req *v1.UserCreateReq) (res *v1.UserCreateRes, err error) {
+	if gerr := demox.Guard(ctx); gerr != nil {
+		return nil, gerr // demo 模式拦截代建账号 (会写入已知密码, 与改密/重置同口径)
+	}
 	// 唯一性预检限定"写入目标租户" (平台超管未切换时不注入, 需强制收窄到数据租户;
 	// uk_tenant_username 按 (tenant_id, username) 租户内唯一 —— docs/multi-tenant.md D2)
 	cnt, _ := dao.SysUser.Ctx(contextx.ScopedToDataTenant(ctx)).Where("username", req.Username).Where("deleted_at IS NULL").Count()
@@ -455,17 +458,28 @@ func (s *sUser) ImportTemplate(ctx context.Context, req *v1.UserImportTemplateRe
 
 // Import 用户导入 (通用导入示例): 逐行校验, 行级错误不中断整体导入。
 func (s *sUser) Import(ctx context.Context, req *v1.UserImportReq) (res *v1.UserImportRes, err error) {
+	if gerr := demox.Guard(ctx); gerr != nil {
+		return nil, gerr // demo 模式拦截批量代建账号 (会写入已知密码)
+	}
 	// 审计: 暂存导入文件摘要, OperationLog 记录入库
 	contextx.SetAuditUpload(ctx, fmt.Sprintf("%s (%d bytes, %s)",
 		filepath.Base(req.File.Filename), req.File.Size, req.File.Header.Get("Content-Type")))
+	// 大小限制: multipart 请求体上限在 RequestGuard (可被 chunked 传输绕过),
+	// 这里对声明大小与实际读取双重设限, 防超大文件整包进内存 (配合 excelx 解压上限防 zip 炸弹)。
+	if req.File.Size > maxUploadSize {
+		return nil, xerror.New(xerror.CodeParamInvalid, "文件大小不能超过 20MB")
+	}
 	f, oerr := req.File.Open()
 	if oerr != nil {
 		return nil, xerror.Wrap(xerror.CodeParamInvalid, oerr, "读取上传文件失败")
 	}
 	defer f.Close()
-	content, rerr := io.ReadAll(f)
+	content, rerr := io.ReadAll(io.LimitReader(f, maxUploadSize+1))
 	if rerr != nil {
 		return nil, xerror.Wrap(xerror.CodeParamInvalid, rerr, "读取上传文件失败")
+	}
+	if int64(len(content)) > maxUploadSize {
+		return nil, xerror.New(xerror.CodeParamInvalid, "文件大小不能超过 20MB")
 	}
 	rows, perr := excelx.Read(content)
 	if perr != nil {

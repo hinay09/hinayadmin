@@ -131,6 +131,14 @@ func ExpireSec(ctx context.Context) int64 {
 
 // Blacklist 将 token 原子写入黑名单, TTL 覆盖 token 剩余生命周期。
 // 登出与强制下线共用, 保证被踢/登出的 token 立即失效。
+// TTL 取 token 自身 exp 的剩余时间, 而非当前配置的 expireSec —— 运维中途
+// 缩短有效期配置时, 旧 token 的黑名单键不会先于 token 本身过期而复燃。
 func Blacklist(ctx context.Context, token string) error {
-	return g.Redis().GroupString().SetEX(ctx, consts.JWTBlacklistPrefix+token, 1, ExpireSec(ctx))
+	ttl := ExpireSec(ctx)
+	if claims, err := Parse(ctx, token); err == nil && claims.ExpiresAt != nil {
+		if remain := time.Until(claims.ExpiresAt.Time).Seconds(); remain > 0 {
+			ttl = int64(remain) + 1
+		}
+	}
+	return g.Redis().GroupString().SetEX(ctx, consts.JWTBlacklistPrefix+token, 1, ttl)
 }

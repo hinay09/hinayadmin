@@ -8,7 +8,9 @@ import (
 
 	"hinay.cn/admin/internal/consts"
 	"hinay.cn/admin/internal/dao"
+	"hinay.cn/admin/internal/logic/casbinx"
 	"hinay.cn/admin/internal/service"
+	"hinay.cn/admin/utility/contextx"
 )
 
 // 返回条数: 默认/上限 (防止把全量人员灌进模型上下文, 也避免超长回填)。
@@ -39,10 +41,25 @@ type userListResult struct {
 	Users []userItem `json:"users"` // 人员列表 (按账号编码排序)
 }
 
-// runUserList 查询人员列表。数据权限与「用户管理」列表同源同口径:
-// service.DataScope().Apply 按当前用户角色的数据范围 (全部/自定义/本部门[及以下]/仅本人)
-// 过滤可见行 — AI 工具不构成新的越权通道; 无任何可见范围时 fail-close 返回空集。
+// runUserList 查询人员列表。双重授权与「用户管理」同口径:
+//   - 功能权限: 须持有 GET /api/v1/system/users 的 API 授权 (Casbin),
+//     否则有 AI 入口但无用户管理权限的角色可借模型枚举全租户通讯录;
+//   - 数据权限: service.DataScope().Apply 按当前用户角色的数据范围
+//     (全部/自定义/本部门[及以下]/仅本人) 过滤可见行。
+//
+// 无任何可见范围时 fail-close 返回空集。
 func runUserList(ctx context.Context, args userListArgs) (*userListResult, error) {
+	uid := contextx.UserId(ctx)
+	if uid == 0 {
+		return nil, fmt.Errorf("未登录")
+	}
+	// 平台/租户 admin 角色由 Casbin 语义放行 (中间件同口径: admin 拥有全部权限)
+	if !contextx.IsAdmin(ctx) {
+		ok, err := casbinx.Enforce(ctx, uid, "/api/v1/system/users", "GET")
+		if err != nil || !ok {
+			return nil, fmt.Errorf("没有查看用户列表的权限")
+		}
+	}
 	limit := clampUserLimit(args.Limit)
 
 	q := dao.SysUser.Ctx(ctx).

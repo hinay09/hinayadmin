@@ -14,7 +14,6 @@ import (
 
 	"github.com/gogf/gf/v2/frame/g"
 	"github.com/gogf/gf/v2/os/gtime"
-	"github.com/gogf/gf/v2/util/guid"
 	"hinay.cn/admin/internal/dao"
 
 	v1 "hinay.cn/admin/api/auth/v1"
@@ -208,16 +207,23 @@ func (s *sAuth) Login(ctx context.Context, req *v1.LoginReq) (res *v1.LoginRes, 
 		})
 		return nil, xerror.New(xerror.CodePasswordWrong)
 	}
-	if u.Status != consts.StatusEnabled {
+	// 账号级锁定检查 (解析出账号后): 命中即拒绝, 与 IP+账号 维度并行生效
+	if n, rerr := g.Redis().GroupString().Get(ctx, loginUserFailKey(tenant.Id, u.Id)); rerr == nil && n != nil && !n.IsNil() && n.Int64() >= consts.LoginFailMax {
 		service.LoginLog().Record(ctx, model.LoginLogEntry{
 			TenantId: tenant.Id,
 			UserId:   u.Id, Username: u.Username, Status: consts.LoginLogStatusFail,
-			Message: "账号已禁用", Ip: ip, UserAgent: ua,
+			Message: "账号级失败次数过多, 临时锁定", Ip: ip, UserAgent: ua,
 		})
-		return nil, xerror.New(xerror.CodeUserDisabled)
+		return nil, xerror.New(xerror.CodeBusinessError, "失败次数过多, 请 15 分钟后再试")
 	}
-	if !password.Verify(u.Password, plainPassword) {
+
+	pwdOK := password.Verify(u.Password, plainPassword)
+	if !pwdOK {
+		// 密码错误 (含禁用账号): 统一错误码与 bcrypt 耗时, 防账号枚举
 		recordLoginFailure(ctx, failKey)
+		// 账号级失败计数 (与 IP+账号 维度并行): 防分布式换 IP / 用户名与手机号
+		// 双入口绕过单键锁定, 同一账号全局共享失败额度
+		recordLoginFailure(ctx, loginUserFailKey(tenant.Id, u.Id))
 		service.LoginLog().Record(ctx, model.LoginLogEntry{
 			TenantId: tenant.Id,
 			UserId:   u.Id, Username: u.Username, Status: consts.LoginLogStatusFail,
@@ -225,9 +231,18 @@ func (s *sAuth) Login(ctx context.Context, req *v1.LoginReq) (res *v1.LoginRes, 
 		})
 		return nil, xerror.New(xerror.CodePasswordWrong)
 	}
+	if u.Status != consts.StatusEnabled {
+		// 密码正确但账号已禁用: 通过 bcrypt 校验后才返回区分错误码
+		service.LoginLog().Record(ctx, model.LoginLogEntry{
+			TenantId: tenant.Id,
+			UserId:   u.Id, Username: u.Username, Status: consts.LoginLogStatusFail,
+			Message: "账号已禁用", Ip: ip, UserAgent: ua,
+		})
+		return nil, xerror.New(xerror.CodeUserDisabled)
+	}
 
 	// 登录成功, 清除失败计数
-	_, _ = g.Redis().GroupGeneric().Del(ctx, failKey)
+	_, _ = g.Redis().GroupGeneric().Del(ctx, failKey, loginUserFailKey(tenant.Id, u.Id))
 
 	// 两步验证: 密码通过后不直接签发 token, 而是签发一次性票据,
 	// 前端转入动态码输入步骤, 由 TotpLogin 完成第二步。
@@ -261,21 +276,27 @@ func newTotpTicket() (string, error) {
 
 // TotpLogin 两步验证登录第二步: 携带第一步签发的票据与 TOTP 动态码换取 token。
 // 票据 TTL 见 consts.TotpTicketTTLSec; 单票据动态码失败超过 consts.TotpTicketFailMax 次
-// 即作废票据 (需重新走密码登录), 防止对 6 位码空间在线爆破。
+// 即作废票据 (需重新走密码登录), 且按用户全局累计失败 (consts.TotpUserFailMax),
+// 防反复重签票据在线爆破 6 位码空间。票据用 GETDEL 原子消费, 失败未达上限时
+// 重新写回 (TTL 重新起算), 并发请求无法复用同一票据换取多个 token。
 func (s *sAuth) TotpLogin(ctx context.Context, req *v1.TotpLoginReq) (res *v1.TotpLoginRes, err error) {
 	ip, ua := clientIp(ctx), requestUserAgent(ctx)
 	ticketKey := consts.TotpTicketPrefix + req.Ticket
 	failKey := consts.TotpTicketFailPrefix + req.Ticket
 
-	uidVar, gerr := g.Redis().GroupString().Get(ctx, ticketKey)
+	uidVar, gerr := g.Redis().GroupString().GetDel(ctx, ticketKey)
 	if gerr != nil || uidVar == nil || uidVar.IsNil() || uidVar.Int64() <= 0 {
 		return nil, xerror.New(xerror.CodeTotpTicketInvalid)
 	}
 	userId := uidVar.Uint64()
+	// 取票后未主动放行的路径都要把票据写回, 否则一次动态码错误就锁死登录
+	restoreTicket := func() {
+		_ = g.Redis().GroupString().SetEX(ctx, ticketKey, userId, consts.TotpTicketTTLSec)
+	}
 
 	// 失败计数 (与票据同生命周期): 动态码错误达到上限即作废票据, 防在线爆破 6 位码空间
 	if n, _ := g.Redis().GroupString().Get(ctx, failKey); n != nil && !n.IsNil() && n.Int64() >= consts.TotpTicketFailMax {
-		_, _ = g.Redis().GroupGeneric().Del(ctx, ticketKey, failKey)
+		_, _ = g.Redis().GroupGeneric().Del(ctx, failKey)
 		service.LoginLog().Record(ctx, model.LoginLogEntry{
 			TenantId: consts.TenantPlatformId,
 			UserId:   userId, Status: consts.LoginLogStatusFail,
@@ -284,12 +305,28 @@ func (s *sAuth) TotpLogin(ctx context.Context, req *v1.TotpLoginReq) (res *v1.To
 		return nil, xerror.New(xerror.CodeTotpTicketInvalid, "动态码错误次数过多, 请重新登录")
 	}
 
+	// 账号级失败计数: 票据可反复重签, 仅按票据计数可被无限换票绕过
+	userFailKey := consts.TotpUserFailPrefix + fmt.Sprint(userId)
+	if n, _ := g.Redis().GroupString().Get(ctx, userFailKey); n != nil && !n.IsNil() && n.Int64() >= consts.TotpUserFailMax {
+		_, _ = g.Redis().GroupGeneric().Del(ctx, failKey)
+		service.LoginLog().Record(ctx, model.LoginLogEntry{
+			TenantId: consts.TenantPlatformId,
+			UserId:   userId, Status: consts.LoginLogStatusFail,
+			Message: "两步验证账号级失败次数过多, 临时锁定", Ip: ip, UserAgent: ua,
+		})
+		return nil, xerror.New(xerror.CodeTotpTicketInvalid, "失败次数过多, 请 15 分钟后再试")
+	}
+
 	// 动态码校验 (含防重放, 见 logic/twofactor)
 	if verr := service.TwoFactor().VerifyLogin(ctx, userId, req.Code); verr != nil {
 		// 仅失败计入 (成功不占额度)
 		if n, ferr := g.Redis().GroupString().Incr(ctx, failKey); ferr == nil && n == 1 {
 			_, _ = g.Redis().GroupGeneric().Expire(ctx, failKey, consts.TotpTicketTTLSec)
 		}
+		if n, ferr := g.Redis().GroupString().Incr(ctx, userFailKey); ferr == nil && n == 1 {
+			_, _ = g.Redis().GroupGeneric().Expire(ctx, userFailKey, consts.LoginFailWindowSec)
+		}
+		restoreTicket()
 		service.LoginLog().Record(ctx, model.LoginLogEntry{
 			TenantId: consts.TenantPlatformId,
 			UserId:   userId, Status: consts.LoginLogStatusFail,
@@ -324,8 +361,8 @@ func (s *sAuth) TotpLogin(ctx context.Context, req *v1.TotpLoginReq) (res *v1.To
 	}
 	ctx = tsc
 
-	// 票据一次性: 换取 token 成功即销毁
-	_, _ = g.Redis().GroupGeneric().Del(ctx, ticketKey, failKey)
+	// 票据一次性: 换取 token 成功即销毁 (GETDEL 已在入口消费, 此处清理计数器)
+	_, _ = g.Redis().GroupGeneric().Del(ctx, ticketKey, failKey, consts.TotpUserFailPrefix+fmt.Sprint(userId))
 
 	login, lerr := s.completeLogin(ctx, u, ip, ua, true)
 	if lerr != nil {
@@ -434,6 +471,12 @@ func requestUserAgent(ctx context.Context) string {
 		return r.Header.Get("User-Agent")
 	}
 	return ""
+}
+
+// loginUserFailKey 账号级登录失败计数键 (按 租户+用户ID, 与 IP+账号 维度并行)。
+// 防分布式换 IP 爆破与用户名/手机号双入口重复计数。
+func loginUserFailKey(tenantId, userId uint64) string {
+	return consts.LoginFailUserPrefix + fmt.Sprint(tenantId) + ":" + fmt.Sprint(userId)
 }
 
 // recordLoginFailure 累计一次登录失败; 首次失败时设置统计窗口 TTL。
@@ -628,10 +671,32 @@ func (s *sAuth) Profile(ctx context.Context, req *v1.ProfileReq) (res *v1.Profil
 }
 
 // UpdateProfile 修改当前用户基础信息 (昵称/头像/邮箱/手机/省市区)。
+// 手机号是找回密码的身份凭证, 变更须二次验证当前密码 (会话被盗时不能无密码改号)。
 func (s *sAuth) UpdateProfile(ctx context.Context, req *v1.UpdateProfileReq) (res *v1.UpdateProfileRes, err error) {
 	cur := contextx.LoginUser(ctx)
 	if cur == nil {
 		return nil, xerror.New(xerror.CodeUnauthorized)
+	}
+	// 手机号变更: 须提交当前密码二次确认 (失败计入敏感操作限流, 与改密同口径)
+	var curRow *model.SysUser
+	if err = dao.SysUser.Ctx(contextx.HomeTenantScope(ctx)).
+		Where("id", cur.UserId).
+		Where("deleted_at IS NULL").
+		Scan(&curRow); err != nil || curRow == nil {
+		return nil, xerror.New(xerror.CodeUserNotFound)
+	}
+	if req.Phone != curRow.Phone {
+		failKey := consts.SecOpFailPrefix + "phone:" + fmt.Sprint(cur.UserId)
+		if n, rerr := g.Redis().GroupString().Get(ctx, failKey); rerr == nil && n != nil && !n.IsNil() && n.Int64() >= consts.SecOpFailMax {
+			return nil, xerror.New(xerror.CodeBusinessError, "失败次数过多, 请 15 分钟后再试")
+		}
+		if req.Password == "" || !password.Verify(curRow.Password, req.Password) {
+			if n, ferr := g.Redis().GroupString().Incr(ctx, failKey); ferr == nil && n == 1 {
+				_, _ = g.Redis().GroupGeneric().Expire(ctx, failKey, consts.LoginFailWindowSec)
+			}
+			return nil, xerror.New(xerror.CodeBusinessError, "修改手机号须验证当前密码")
+		}
+		_, _ = g.Redis().GroupGeneric().Del(ctx, failKey)
 	}
 	if _, err = dao.SysUser.Ctx(ctx).
 		Where("id", cur.UserId).
@@ -670,9 +735,19 @@ func (s *sAuth) ChangePassword(ctx context.Context, req *v1.ChangePasswordReq) (
 		Scan(&u); err != nil || u == nil {
 		return nil, xerror.New(xerror.CodeUserNotFound)
 	}
+	// 原密码校验失败按用户计数限流: 持有会话 token 但不知密码的攻击者
+	// 不能以此为口令爆破 oracle (窗口内 5 次失败锁定 15 分钟)
+	failKey := consts.SecOpFailPrefix + "pwd:" + fmt.Sprint(cur.UserId)
+	if n, rerr := g.Redis().GroupString().Get(ctx, failKey); rerr == nil && n != nil && !n.IsNil() && n.Int64() >= consts.SecOpFailMax {
+		return nil, xerror.New(xerror.CodeBusinessError, "失败次数过多, 请 15 分钟后再试")
+	}
 	if !password.Verify(u.Password, req.OldPassword) {
+		if n, ferr := g.Redis().GroupString().Incr(ctx, failKey); ferr == nil && n == 1 {
+			_, _ = g.Redis().GroupGeneric().Expire(ctx, failKey, consts.LoginFailWindowSec)
+		}
 		return nil, xerror.New(xerror.CodeBusinessError, "原密码不正确")
 	}
+	_, _ = g.Redis().GroupGeneric().Del(ctx, failKey)
 	// 新密码须满足当前密码策略 (复杂度/有效期配置见 全局配置 sys.password.*)
 	if perr := pwdpolicy.Validate(ctx, req.NewPassword); perr != nil {
 		return nil, perr
@@ -763,7 +838,7 @@ func (s *sAuth) UploadAvatar(ctx context.Context, req *v1.UploadAvatarReq) (res 
 	if err != nil {
 		return nil, xerror.Wrap(xerror.CodeBusinessError, err, "文件存储未就绪")
 	}
-	key := "avatar/" + guid.S() + ext
+	key := storage.NewKeyUnder(ctx, "avatar", ext) // 多租户下按 tenant/{tid}/ 前缀隔离命名空间
 	if err = st.Put(ctx, key, src, file.Size, detected); err != nil {
 		return nil, xerror.Wrap(xerror.CodeBusinessError, err, "保存头像失败")
 	}

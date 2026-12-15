@@ -57,8 +57,13 @@ func Build(sheet string, headers []string, rows [][]any) ([]byte, error) {
 }
 
 // Read 解析 xlsx 字节流, 返回第一个 sheet 的全部行 (含表头, 单元格统一为字符串)。
+// 防 zip 炸弹: 压缩包解压总大小/单 XML 解压大小设限 (excelize 默认值高达 ~16GB,
+// 几十 MB 的高压缩比上传即可耗尽内存); 超限返回错误而非截断, 由调用方统一报错。
 func Read(data []byte) ([][]string, error) {
-	f, err := excelize.OpenReader(bytes.NewReader(data))
+	f, err := excelize.OpenReader(bytes.NewReader(data), excelize.Options{
+		UnzipSizeLimit:    128 << 20, // 解压后总量上限 128MB
+		UnzipXMLSizeLimit: 16 << 20,  // 单个 XML 解压上限 16MB
+	})
 	if err != nil {
 		return nil, err
 	}

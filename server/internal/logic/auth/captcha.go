@@ -97,8 +97,14 @@ func (s *sAuth) Captcha(ctx context.Context, _ *v1.CaptchaReq) (res *v1.CaptchaR
 
 // verifyCaptcha 校验并一次性消费验证码。
 // 空 id/空答案直接判败 (区分于"开关关闭时不校验", 由调用方控制)。
+// id 合法性约束: 客户端可控的 id 直接拼进 Redis key (CaptchaPrefix+id), 而
+// CaptchaLimitPrefix ("hinay:captcha:limit:") 与其共享前缀 —— 不拦截 ":" 时,
+// id="limit:<ip>" 可命中限流计数键绕过人机校验并清掉他人限流计数。
 func verifyCaptcha(captchaId, code string) bool {
 	if captchaId == "" || code == "" {
+		return false
+	}
+	if len(captchaId) > 64 || strings.ContainsAny(captchaId, ":*?[]\t\r\n ") {
 		return false
 	}
 	return base64Captcha.NewCaptcha(captchaDriver, &redisCaptchaStore{}).

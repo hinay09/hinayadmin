@@ -187,6 +187,14 @@ func Auth(r *ghttp.Request) {
 		writeUnauthorized(r)
 		return
 	}
+	// 改密/重置后旧 token 全部失效: token 签发时间早于最后一次密码修改时间即拒绝
+	// (无服务端会话表, 以 pwd_updated_at 作为用户级"会话版本号"; 秒级精度,
+	// 同一秒内改密后签发的 token 不受影响)。窃取 token 后受害者改密即可自救。
+	if state.pwdUpdatedAt != nil && claims.IssuedAt != nil &&
+		claims.IssuedAt.Unix() < state.pwdUpdatedAt.Unix() {
+		writeUnauthorized(r)
+		return
+	}
 	// 回填昵称: JWT 只携带 UserId/Username, 业务侧 (消息发送人/审批人
 	// 显示名等) 取 LoginUser.Nickname 时不再回退登录名;
 	// userAccessState 本就逐请求查 sys_user, 顺带取回零额外开销。
@@ -272,6 +280,7 @@ func Auth(r *ghttp.Request) {
 type accessState struct {
 	nickname      string
 	pwdBlocked    bool
+	pwdUpdatedAt  *gtime.Time // 密码最后修改时间 (token 吊销判定: 早于该时间签发的 token 失效)
 	tenantBlocked bool
 	tenantCode    gcode.Code // 拦截业务码 (租户禁用/到期)
 	tenantCodeStr string     // 租户 code (展示冗余)
@@ -298,6 +307,9 @@ func userAccessState(ctx context.Context, userId uint64) (accessState, bool) {
 	st.nickname = row["nickname"].String()
 	st.tenantCodeStr = row["tcode"].String()
 	st.tenantName = row["tname"].String()
+	if !row["pwd_updated_at"].IsNil() && !row["pwd_updated_at"].GTime().IsZero() {
+		st.pwdUpdatedAt = row["pwd_updated_at"].GTime()
+	}
 
 	// 租户状态校验 (多租户开启时; 平台租户行恒在且不受运营操作禁用)
 	if tenantx.Enabled(ctx) {

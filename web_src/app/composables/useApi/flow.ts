@@ -67,16 +67,24 @@ export interface FlowFileItem {
   url: string
 }
 
-/** 归一化图片/附件字段值为 FlowFileItem[] (兼容字符串 URL / 对象数组 / JSON 字符串) */
+/** 附件 URL 安全校验: 仅放行 http(s)/协议相对/站内相对路径。
+ * formData 完全由提交方控制 (后端只做必填校验), 不拦截时 el-link 的 href
+ * 可挂 javascript: URL —— 审批人点击即在站内源下执行脚本 (存储型 XSS)。 */
+export function isSafeFileUrl(url: string): boolean {
+  return /^(https?:)?\/\//.test(url) || (url.startsWith('/') && !url.startsWith('//') && !url.startsWith('/\\'))
+}
+
+/** 归一化图片/附件字段值为 FlowFileItem[] (兼容字符串 URL / 对象数组 / JSON 字符串),
+ *  非法 scheme 的 URL 一律丢弃。 */
 export function parseFileItems(v: any): FlowFileItem[] {
   if (!v) return []
   if (Array.isArray(v)) {
     return v
       .map((x: any) => (typeof x === 'string' ? { name: x, url: x } : { name: x?.name || x?.url || '', url: x?.url || '' }))
-      .filter((x: FlowFileItem) => x.url)
+      .filter((x: FlowFileItem) => x.url && isSafeFileUrl(x.url))
   }
   if (typeof v === 'string') {
-    if (/^(https?:)?\/\//.test(v) || v.startsWith('/')) return [{ name: v, url: v }]
+    if (isSafeFileUrl(v)) return [{ name: v, url: v }]
     try { return parseFileItems(JSON.parse(v)) } catch { return [] }
   }
   return []

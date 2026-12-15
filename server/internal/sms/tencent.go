@@ -65,7 +65,7 @@ func (t *tencentProvider) Send(ctx context.Context, cfg map[string]string, phone
 	req.Header.Set("X-TC-Timestamp", fmt.Sprintf("%d", ts))
 	req.Header.Set("Authorization", auth)
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := sendClient.Do(req)
 	if err != nil {
 		return err
 	}

@@ -206,12 +206,15 @@ type ProfileRes struct {
 }
 
 // UpdateProfileReq 修改个人基础信息。
+// 手机号变更需同时提交当前密码 (Password) 二次确认 —— 找回密码流程完全信任
+// sys_user.phone, 无验证改号会让"持有会话 token"升级为"重置口令接管账号"。
 type UpdateProfileReq struct {
 	g.Meta   `path:"/auth/profile" tags:"Auth" method:"put" summary:"修改个人资料"`
 	Nickname string `json:"nickname" v:"required#请输入昵称"`
 	Avatar   string `json:"avatar"`
 	Email    string `json:"email"    v:"email#邮箱格式不正确"`
 	Phone    string `json:"phone"    v:"phone#手机号格式不正确"`
+	Password string `json:"password" dc:"当前密码 (仅变更手机号时必填)"`
 	Province string `json:"province" v:"max-length:64#省份长度不能超过64个字符"`
 	City     string `json:"city"     v:"max-length:64#城市长度不能超过64个字符"`
 	District string `json:"district" v:"max-length:64#区县长度不能超过64个字符"`

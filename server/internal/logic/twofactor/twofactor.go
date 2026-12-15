@@ -10,6 +10,7 @@ package twofactor
 import (
 	"context"
 	"crypto/subtle"
+	"fmt"
 	"regexp"
 	"strings"
 	"sync"
@@ -21,6 +22,7 @@ import (
 
 	v1 "hinay.cn/admin/api/auth/v1"
 	"hinay.cn/admin/internal/configx"
+	"hinay.cn/admin/internal/consts"
 	"hinay.cn/admin/internal/dao"
 	"hinay.cn/admin/internal/model"
 	"hinay.cn/admin/internal/model/entity"
@@ -130,18 +132,18 @@ func advanceStep(ctx context.Context, userId uint64, step int64) bool {
 
 // Enabled 用户是否已开启两步验证。
 //
-// 可选性契约 (fail-open): 两步验证是用户自选项, 本查询的任何失败 (含部署后未执行
-// 0011_totp.sql 建表) 一律按"未开启"降级, 绝不阻断未 opt-in 用户的登录与个人中心;
-// 仅告警一次提示补跑升级脚本。仅当绑定记录存在且 enabled=1 时才返回 true,
-// 即: 未绑定用户的所有既有流程与无本功能时逐字节一致。
+// 查询失败按"已开启"处理 (fail-close): 已绑定用户在 sys_user_totp 查询异常
+// (表缺失/超时) 时若按未开启放行, 密码登录会直接绕过二次验证; 按已开启处理
+// 则进入 TotpLogin, 而 VerifyLogin 同样查不到记录必然失败 —— 宁可临时拒绝
+// 登录也不静默降级安全开关。仅告警一次提示补跑升级脚本。
 func (s *sTwoFactor) Enabled(ctx context.Context, userId uint64) bool {
 	row, err := loadRow(ctx, userId)
 	if err != nil {
 		warnQueryOnce.Do(func() {
 			g.Log().Warningf(ctx,
-				"查询 sys_user_totp 失败, 两步验证按未开启降级 (登录不受影响; 若未建表请执行 manifest/sql/init.sql): %v", err)
+				"查询 sys_user_totp 失败, 两步验证按已开启处理 (登录将进入动态码步骤并失败; 若未建表请执行 manifest/sql/init.sql): %v", err)
 		})
-		return false
+		return true
 	}
 	if row == nil {
 		return false
@@ -251,9 +253,20 @@ func (s *sTwoFactor) Disable(ctx context.Context, req *v1.TotpDisableReq) (res *
 	if row == nil || row.Enabled != 1 {
 		return nil, xerror.New(xerror.CodeBusinessError, "两步验证未开启")
 	}
+	// 锁定检查: 失败计数超限直接拒绝 (防被盗会话持续爆破 6 位码)
+	if n, rerr := g.Redis().GroupString().Get(ctx, consts.SecOpFailPrefix+"totp-disable:"+fmt.Sprint(cur.UserId)); rerr == nil && n != nil && !n.IsNil() && n.Int64() >= consts.SecOpFailMax {
+		return nil, xerror.New(xerror.CodeBusinessError, "失败次数过多, 请 15 分钟后再试")
+	}
 	if _, ok := matchCode(row.Secret, c, time.Now(), row.LastStep); !ok {
+		// 失败按用户计数限流: 无锁定的 6 位码校验会被被盗会话在线爆破
+		// (窗口内 3 个有效码 / 10^6 空间, 纯速率限制不足以挡住)
+		failKey := consts.SecOpFailPrefix + "totp-disable:" + fmt.Sprint(cur.UserId)
+		if n, ferr := g.Redis().GroupString().Incr(ctx, failKey); ferr == nil && n == 1 {
+			_, _ = g.Redis().GroupGeneric().Expire(ctx, failKey, consts.LoginFailWindowSec)
+		}
 		return nil, xerror.New(xerror.CodeTotpInvalid)
 	}
+	_, _ = g.Redis().GroupGeneric().Del(ctx, consts.SecOpFailPrefix+"totp-disable:"+fmt.Sprint(cur.UserId))
 	if _, derr := dao.SysUserTotp.Ctx(ctx).Unscoped().
 		Where("user_id", cur.UserId).
 		Delete(); derr != nil {

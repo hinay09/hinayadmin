@@ -7,7 +7,7 @@
  * 数据接口: GET/PUT /auth/profile, PUT /auth/password, /auth/totp/*
  */
 import { reactive, ref, computed, onMounted, watch } from 'vue'
-import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
+import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
 import QRCode from 'qrcode'
 import {
   User,
@@ -263,6 +263,21 @@ async function handleUpdateProfile() {
   if (!profileFormRef.value) return
   const valid = await profileFormRef.value.validate().catch(() => false)
   if (!valid) return
+  // 手机号是找回密码的身份凭证, 变更须当前密码二次确认 (后端强校验)
+  let password = ''
+  if (profile.phone !== (userStore.userInfo?.phone ?? '')) {
+    try {
+      const res = await ElMessageBox.prompt('变更手机号须验证当前密码', '安全确认', {
+        inputType: 'password',
+        inputPlaceholder: '请输入当前登录密码',
+        inputValidator: (v: string) => !!v || '请输入当前密码',
+      })
+      password = res.value
+    }
+    catch {
+      return // 用户取消
+    }
+  }
   submitting.value = true
   try {
     // 级联值拆为三字段提交 (未选满三级时以空串占位)
@@ -272,6 +287,7 @@ async function handleUpdateProfile() {
       avatar: profile.avatar,
       email: profile.email,
       phone: profile.phone,
+      password: password || undefined,
       province,
       city,
       district,
@@ -309,19 +325,12 @@ async function handleChangePassword() {
   submitting.value = true
   try {
     await api.changePassword(pwdForm.oldPassword, pwdForm.newPassword)
-    ElMessage.success('密码修改成功')
-    pwdForm.oldPassword = ''
-    pwdForm.newPassword = ''
-    pwdForm.confirmPassword = ''
-    pwdFormRef.value.resetFields()
-    // 强制改密场景: 解锁并回到跳转来源页
-    if (userStore.mustChangePwd) {
-      userStore.clearMustChangePwd()
-      const redirect = route.query.redirect as string
-      if (redirect && redirect.startsWith('/') && !redirect.startsWith('//')) {
-        await navigateTo(redirect)
-      }
-    }
+    // 改密成功后服务端已吊销全部既有 token (iat 早于 pwd_updated_at 即失效),
+    // 当前会话随之失效 —— 直接清空本地会话并回登录页重新认证
+    ElMessage.success('密码修改成功, 请重新登录')
+    userStore.reset()
+    await navigateTo('/login')
+    return
   }
   catch (e: any) {
     ElMessage.error(e?.message || '修改失败')

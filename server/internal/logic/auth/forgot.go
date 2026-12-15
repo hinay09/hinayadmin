@@ -39,6 +39,9 @@ import (
 // 防护分层: 单 IP 限流 (兜底, 防换账号轰炸) → 图形验证码 (与登录/注册同款, 挡脚本)
 // → 租户解析 → 单账号频控; 响应恒回空 maskedPhone, 不区分账号状态 (防枚举)。
 func (s *sAuth) ForgotSendCode(ctx context.Context, req *v1.ForgotSendCodeReq) (res *v1.ForgotSendCodeRes, err error) {
+	if gerr := demox.Guard(ctx); gerr != nil {
+		return nil, gerr // demo 模式拦截发码 (与重置同口径, 防公开演示环境被刷短信)
+	}
 	account := accountDim(req.Account) // 频控与日志统一小写口径, 防大小写变体绕过单账号锁定
 	ip, ua := clientIp(ctx), requestUserAgent(ctx)
 
@@ -70,16 +73,8 @@ func (s *sAuth) ForgotSendCode(ctx context.Context, req *v1.ForgotSendCodeReq) (
 	}
 	ctx = ScopedTenantCtx(ctx, tenant)
 
-	u, uerr := findLoginUser(ctx, account)
-	if uerr != nil {
-		return nil, uerr // 一号多户等账号歧义 (与登录同款提示)
-	}
-	if u == nil || !mobilePattern.MatchString(u.Phone) {
-		// 防枚举: 账号不存在 / 未绑定手机号 → 通用成功, 不发码
-		return &v1.ForgotSendCodeRes{}, nil
-	}
-
-	// 频控: 间隔锁 (SET NX EX 原子) + 当日上限
+	// 频控前置: 间隔锁与当日上限在账号查询之前判定 —— 不存在的账号同样消耗配额
+	// 并返回同样的错误, 否则"第二次请求是否报发送频繁"即构成账号枚举 oracle。
 	gapKey := consts.PwdResetGapPrefix + fmt.Sprint(tenant.Id) + ":" + account
 	if v, serr := g.Redis().Do(ctx, "SET", gapKey, 1, "NX", "EX", consts.PwdResetGapSec); serr == nil && (v == nil || v.IsNil()) {
 		return nil, xerror.New(xerror.CodeBusinessError, "发送过于频繁, 请稍后再试")
@@ -93,17 +88,29 @@ func (s *sAuth) ForgotSendCode(ctx context.Context, req *v1.ForgotSendCodeReq) (
 		}
 	}
 
+	u, uerr := findLoginUser(ctx, account)
+	if uerr != nil {
+		return nil, uerr // 一号多户等账号歧义 (与登录同款提示)
+	}
+	if u == nil || !mobilePattern.MatchString(u.Phone) {
+		// 防枚举: 账号不存在 / 未绑定手机号 → 通用成功, 不发码
+		return &v1.ForgotSendCodeRes{}, nil
+	}
+
 	code := randomCode6()
 	codeKey := consts.PwdResetCodePrefix + fmt.Sprint(tenant.Id) + ":" + fmt.Sprint(u.Id)
 	if serr := g.Redis().GroupString().SetEX(ctx, codeKey, code, consts.PwdResetCodeTTLSec); serr != nil {
 		return nil, xerror.Wrap(xerror.CodeBusinessError, serr, "保存验证码失败")
 	}
-	if serr := sms.Send(ctx, u.Phone, code); serr != nil {
-		// 发送失败回收验证码, 避免"已存码但用户收不到"的悬空态
-		_, _ = g.Redis().Do(ctx, "DEL", codeKey)
-		g.Log().Warningf(ctx, "找回密码短信发送失败(user %d): %v", u.Id, serr)
-		return nil, xerror.New(xerror.CodeBusinessError, "短信发送失败, 请稍后再试或联系管理员")
-	}
+	// 异步发送: 同步等待短信网关会让"账号存在"的响应耗时显著高于不存在 (时序枚举);
+	// 发送失败不向调用方透出 (响应口径一致), 仅回收验证码并告警。
+	go func() {
+		sctx := context.WithoutCancel(ctx)
+		if serr := sms.Send(sctx, u.Phone, code); serr != nil {
+			_, _ = g.Redis().Do(sctx, "DEL", codeKey)
+			g.Log().Warningf(sctx, "找回密码短信发送失败(user %d): %v", u.Id, serr)
+		}
+	}()
 	service.LoginLog().Record(ctx, model.LoginLogEntry{
 		TenantId: tenant.Id, UserId: u.Id, Username: account,
 		Status: consts.LoginLogStatusSuccess, Message: "找回密码验证码已发送",
@@ -127,6 +134,12 @@ func (s *sAuth) ForgotReset(ctx context.Context, req *v1.ForgotResetReq) (res *v
 	}
 	ctx = ScopedTenantCtx(ctx, tenant)
 
+	// 失败锁定检查前置 (窗口内超限): 不存在的账号同样走失败计数与锁定,
+	// 否则"第 6 次错误码是否变为失败过多"即构成账号枚举 oracle
+	if n, rerr := g.Redis().GroupString().Get(ctx, consts.PwdResetFailPrefix+fmt.Sprint(tenant.Id)+":"+account); rerr == nil && n != nil && !n.IsNil() && n.Int64() >= consts.PwdResetFailMax {
+		return nil, xerror.New(xerror.CodeBusinessError, "失败次数过多, 请 15 分钟后再试")
+	}
+
 	fail := func(msg string) error {
 		key := consts.PwdResetFailPrefix + fmt.Sprint(tenant.Id) + ":" + account
 		n, _ := g.Redis().GroupString().Incr(ctx, key)
@@ -147,10 +160,6 @@ func (s *sAuth) ForgotReset(ctx context.Context, req *v1.ForgotResetReq) (res *v
 	}
 	if u == nil {
 		return nil, fail("验证码错误或已过期") // 不区分账号不存在, 防枚举
-	}
-	// 失败锁定检查 (窗口内超限)
-	if n, rerr := g.Redis().GroupString().Get(ctx, consts.PwdResetFailPrefix+fmt.Sprint(tenant.Id)+":"+account); rerr == nil && n != nil && !n.IsNil() && n.Int64() >= consts.PwdResetFailMax {
-		return nil, xerror.New(xerror.CodeBusinessError, "失败次数过多, 请 15 分钟后再试")
 	}
 
 	// 验证码校验: GETDEL 单次消费

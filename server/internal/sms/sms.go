@@ -18,6 +18,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -26,6 +27,15 @@ import (
 
 // readRandom 可注入的随机源 (测试替换用), 默认 crypto/rand。
 var readRandom = rand.Read
+
+// sendClient 短信网关专用 HTTP 客户端: 显式超时 (防网关挂起拖住请求协程),
+// 不跟随重定向 (签名/凭据在请求体或头内, 跟随跳转会把签名请求重放到第三方)。
+var sendClient = &http.Client{
+	Timeout: 10 * time.Second,
+	CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
 
 // Provider 短信渠道实现。
 type Provider interface {

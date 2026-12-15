@@ -171,9 +171,17 @@ func (s *sPost) PostMemberList(ctx context.Context, in *v1.PostMemberListReq) (r
 	list := make([]*v1.PostMemberItem, 0, len(rels))
 	for _, r := range rels {
 		item := &v1.PostMemberItem{Id: r.Id, UserId: r.UserId, OrgId: r.OrgId, CreateAt: r.CreatedAt}
+		// 成员用户须过数据权限 (与用户管理列表同口径), 不在可见组织范围内的
+		// 成员不出列, 防止 data_scope 受限角色借岗位成员枚举全租户人员
+		uq := dao.SysUser.Ctx(ctx).Where("id", r.UserId).Where("deleted_at IS NULL")
+		if uq, err = service.DataScope().Apply(ctx, uq, "org_id", "id"); err != nil {
+			return nil, xerror.Wrap(xerror.CodeBusinessError, err)
+		}
 		var u *entity.SysUser
-		if e := dao.SysUser.Ctx(ctx).Where("id", r.UserId).Where("deleted_at IS NULL").Scan(&u); e == nil && u != nil {
+		if e := uq.Scan(&u); e == nil && u != nil {
 			item.UserName = pickName(u.Nickname, u.Username)
+		} else if u == nil && e == nil {
+			continue // 不在数据权限范围内
 		}
 		if r.OrgId > 0 {
 			var org *entity.SysOrg

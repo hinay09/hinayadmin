@@ -58,9 +58,10 @@ type Storage interface {
 	// URL 生成访问地址: local 返回站内 /upload 相对路径; s3 返回预签名 GET URL。
 	// 非内联类型携带 attachment 响应头 (与本地静态服务的 XSS 纵深防御策略一致)。
 	URL(ctx context.Context, key, filename string, inline bool) (string, error)
-	// PresignPut 生成预签名直传 URL (仅 s3 支持), 签名 Content-Type,
-	// 客户端上传时必须原样携带同名头。
-	PresignPut(ctx context.Context, key, contentType string) (string, error)
+	// PresignPut 生成预签名直传 URL (仅 s3 支持), 签名 Content-Type 与 Content-Length,
+	// 客户端上传时必须原样携带同名头 (浏览器自动按实际上传体长度发送 Content-Length,
+	// 超声明大小的直传会因签名不匹配被对象存储拒绝)。
+	PresignPut(ctx context.Context, key, contentType string, size int64) (string, error)
 }
 
 // inlineExts 允许浏览器内联展示的扩展名, 其余类型一律作为附件下载
@@ -82,11 +83,17 @@ func IsInlineExt(ext string) bool {
 // S3 桶内按租户隔离命名空间; 平台租户(1)保持无前缀, 旧 key 无前缀视为平台租户
 // (ForURL/Local 兼容存量数据, 零迁移)。
 func NewKey(ctx context.Context, ext string) string {
+	return NewKeyUnder(ctx, gtime.Now().Format("Ymd"), ext)
+}
+
+// NewKeyUnder 在指定子目录下生成对象 key (租户前缀口径与 NewKey 一致),
+// 用于头像等需要固定语义目录的场景, 如 tenant/2/avatar/{guid}.png。
+func NewKeyUnder(ctx context.Context, dir, ext string) string {
 	prefix := ""
 	if tid := contextx.TenantId(ctx); tid > 0 && tid != consts.TenantPlatformId {
 		prefix = fmt.Sprintf("tenant/%d/", tid)
 	}
-	return fmt.Sprintf("%s%s/%s%s", prefix, gtime.Now().Format("Ymd"), guid.S(), ext)
+	return fmt.Sprintf("%s%s/%s%s", prefix, strings.Trim(dir, "/"), guid.S(), ext)
 }
 
 // Config file.storage.* 配置快照。
@@ -219,21 +226,62 @@ func ForURL(ctx context.Context, fileURL string) (Storage, error) {
 }
 
 // ViewURL 将持久引用转换为可直接给浏览器渲染的即时地址 (如头像 <img src>):
-// 本地 /upload/... 原样返回; s3://... 生成内联预签名 GET URL, 失败时原样返回
+// 本地 /upload/... 原样返回; s3://... 生成预签名 GET URL, 失败时原样返回
 // (引用值入库、展示地址出参, 出口处统一调用, 见 auth/user 的 avatar 字段)。
+//
+// 安全约束 (引用值可被业务提交方控制, 如 CMS 封面/正文 data-ref):
+//   - 归属校验: tenant/{n}/ 前缀的 key 只允许当前租户 n 的上下文签名;
+//     无前缀 key 属于平台命名空间, 仅平台租户上下文可签名; avatar/ 前缀为
+//     公开头像命名空间 (guid 不可枚举), 各租户均可签名。否则返回空串 (防
+//     跨租户用平台凭证为任意对象签名读取)。
+//   - 内联约束: 仅图片扩展名内联展示 (inlineExts), 其余强制附件下载,
+//     防止被签名对象是 HTML/SVG 时在浏览器执行脚本 (存储型 XSS 纵深)。
 func ViewURL(ctx context.Context, refURL string) string {
 	if !strings.HasPrefix(refURL, "s3://") {
 		return refURL
+	}
+	key := KeyOfRefURL(refURL)
+	if !keyVisibleToTenant(ctx, key) {
+		return ""
 	}
 	st, err := ForURL(ctx, refURL)
 	if err != nil {
 		return refURL
 	}
-	u, err := st.URL(ctx, KeyOfRefURL(refURL), "", true)
+	u, err := st.URL(ctx, key, "", IsInlineExt(filepathExt(key)))
 	if err != nil {
 		return refURL
 	}
 	return u
+}
+
+// keyVisibleToTenant s3 key 对当前租户上下文是否可见 (与 NewKey 的命名口径一致)。
+func keyVisibleToTenant(ctx context.Context, key string) bool {
+	if strings.HasPrefix(key, "avatar/") {
+		return true
+	}
+	tid := contextx.TenantId(ctx)
+	if tid == 0 {
+		tid = consts.TenantPlatformId
+	}
+	if rest, ok := strings.CutPrefix(key, "tenant/"); ok {
+		// tenant/{n}/... : 仅本租户可见
+		var n uint64
+		if _, err := fmt.Sscanf(rest, "%d/", &n); err != nil {
+			return false
+		}
+		return n == tid
+	}
+	// 无前缀: 平台命名空间
+	return tid == consts.TenantPlatformId
+}
+
+// filepathExt 取 key 的小写扩展名 (避免 storage 包再引 path/filepath 的别名冲突)。
+func filepathExt(key string) string {
+	if i := strings.LastIndexByte(key, '.'); i >= 0 {
+		return strings.ToLower(key[i:])
+	}
+	return ""
 }
 
 // KeyOfRefURL 从持久引用中提取对象 key ("s3://bucket/key" -> "key"),

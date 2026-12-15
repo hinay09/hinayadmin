@@ -94,8 +94,10 @@ export const useUserStore = defineStore('user', {
     setToken(token: string, expireAt?: number) {
       this.token = token
       if (expireAt) this.expireAt = expireAt
-      // 每次写入时计算 maxAge, 让 cookie 与 token 有效期同步过期
+      // 每次写入时计算 maxAge, 让 cookie 与 token 有效期同步过期;
+      // https 部署下加 Secure, 明文链路不携带会话凭据
       const opts: Record<string, any> = { path: '/', sameSite: 'lax' }
+      if (import.meta.client && location.protocol === 'https:') opts.secure = true
       if (this.expireAt) {
         const maxAge = this.expireAt - Math.floor(Date.now() / 1000)
         if (maxAge > 0) opts.maxAge = maxAge

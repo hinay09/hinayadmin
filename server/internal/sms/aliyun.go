@@ -63,7 +63,7 @@ func (a *aliyunProvider) Send(ctx context.Context, cfg map[string]string, phone,
 		return err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := sendClient.Do(req)
 	if err != nil {
 		return err
 	}

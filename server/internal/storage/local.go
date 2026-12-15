@@ -74,6 +74,6 @@ func (s *localStorage) URL(_ context.Context, key, _ string, _ bool) (string, er
 }
 
 // PresignPut 本地存储不支持预签名。
-func (s *localStorage) PresignPut(_ context.Context, _, _ string) (string, error) {
+func (s *localStorage) PresignPut(_ context.Context, _, _ string, _ int64) (string, error) {
 	return "", ErrUnsupportedPresign
 }

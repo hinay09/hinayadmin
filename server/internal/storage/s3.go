@@ -140,15 +140,20 @@ func (s *s3Storage) URL(ctx context.Context, key, filename string, inline bool) 
 	return req.URL, nil
 }
 
-// PresignPut 生成预签名直传地址: Content-Type 参与签名, 客户端必须原样携带;
-// 文件内容不经过应用服务器 (内容嗅探防线仅在服务端中转上传路径生效)。
-func (s *s3Storage) PresignPut(ctx context.Context, key, contentType string) (string, error) {
+// PresignPut 生成预签名直传地址: Content-Type 与 Content-Length 参与签名,
+// 客户端必须原样携带 (Content-Length 由浏览器按实际上传体自动发送, 超声明
+// 大小即签名不匹配被拒); 文件内容不经过应用服务器 (内容嗅探防线仅在服务端
+// 中转上传路径生效, 危险类型由确认接口复核)。
+func (s *s3Storage) PresignPut(ctx context.Context, key, contentType string, size int64) (string, error) {
 	input := &s3.PutObjectInput{
 		Bucket: aws.String(s.bucket),
 		Key:    aws.String(key),
 	}
 	if contentType != "" {
 		input.ContentType = aws.String(contentType)
+	}
+	if size > 0 {
+		input.ContentLength = aws.Int64(size)
 	}
 	req, err := s.presign.PresignPutObject(ctx, input, s3.WithPresignExpires(presignPutTTL))
 	if err != nil {

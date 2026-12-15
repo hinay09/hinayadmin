@@ -39,6 +39,9 @@ const (
 	JWTBlacklistPrefix = "hinay:jwt:black:"
 	// LoginFailPrefix Redis 中登录失败计数 Key 前缀。
 	LoginFailPrefix = "hinay:login:fail:"
+	// LoginFailUserPrefix 账号级登录失败计数 Key 前缀, +租户ID+":"+用户ID
+	// (与 IP+账号 维度并行, 防分布式换 IP 与用户名/手机号双入口绕过)。
+	LoginFailUserPrefix = "hinay:login:fail:user:"
 	// RSAKeyPrefix Redis 中一次性 RSA 私钥 Key 前缀。
 	RSAKeyPrefix = "hinay:rsa:priv:"
 	// PubKeyLimitPrefix 公钥接口限流计数 Key 前缀。
@@ -117,6 +120,15 @@ const (
 	TotpTicketTTLSec = 300
 	// TotpTicketFailMax 单票据允许的动态码最大失败次数, 超出后票据作废需重新走密码登录。
 	TotpTicketFailMax = 5
+	// TotpUserFailPrefix 两步验证账号级失败计数键前缀, +用户ID
+	// (票据可反复重签, 仅按票据计数可被无限换票绕过, 须按用户全局累计)。
+	TotpUserFailPrefix = "hinay:totp:fail:user:"
+	// TotpUserFailMax 两步验证账号级失败上限 (窗口同 LoginFailWindowSec)。
+	TotpUserFailMax = 10
+	// SecOpFailPrefix 敏感操作 (改密/解绑两步验证等) 按用户失败计数键前缀。
+	SecOpFailPrefix = "hinay:sec:opfail:"
+	// SecOpFailMax 敏感操作失败上限 (窗口同 LoginFailWindowSec)。
+	SecOpFailMax = 5
 )
 
 // 定时任务并发策略 (sys_job.concurrent_policy)。
