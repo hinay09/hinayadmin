@@ -109,7 +109,7 @@ func TestHookWiredOverContribDriver(t *testing.T) {
 				_, e := db.DoDelete(ctx, nil, "`sys_post`", " WHERE (`id`=?)", 5)
 				return e
 			},
-			want: "DELETE FROM `sys_post` WHERE (`id`=5) AND `tenant_id` = 3",
+			want: "DELETE FROM `sys_post` WHERE ( (`id`=5)) AND `tenant_id` = 3",
 		},
 		{
 			name: "DELETE 平台语境不注入",
@@ -129,7 +129,7 @@ func TestHookWiredOverContribDriver(t *testing.T) {
 				_, e := db.DoDelete(ctx, nil, "`sys_post` u", " WHERE (`u`.`id`=?)", 5)
 				return e
 			},
-			want: "DELETE FROM `sys_post` u WHERE (`u`.`id`=5) AND `tenant_id` = 3",
+			want: "DELETE FROM `sys_post` u WHERE ( (`u`.`id`=5)) AND `tenant_id` = 3",
 		},
 		{
 			name: "裸 DML 打隔离表拒绝",

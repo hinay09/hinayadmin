@@ -4,12 +4,14 @@ package message
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/gogf/gf/v2/database/gdb"
 	"github.com/gogf/gf/v2/frame/g"
 	"github.com/gogf/gf/v2/os/gtime"
 	v1 "hinay.cn/admin/api/message/v1"
+	"hinay.cn/admin/internal/consts"
 	"hinay.cn/admin/internal/dao"
 	"hinay.cn/admin/internal/logic/casbinx"
 	"hinay.cn/admin/internal/model"
@@ -96,6 +98,23 @@ func (s *sMessage) SystemCreate(ctx context.Context, in *v1.MessageSystemCreateR
 		}
 	}
 	senderId := contextx.UserId(ctx)
+	// 定向用户的归属校验: sys_user 为租户隔离表, 未经校验的 TargetIds 可塞入他租户
+	// 用户 ID, 借 SSE 推送向他租户用户投递伪造提醒 (ID 自增可枚举)。
+	if in.TargetScope == model.MessageScopeUser {
+		targetIds := make([]uint64, 0, len(in.TargetIds))
+		for _, id := range in.TargetIds {
+			if id > 0 {
+				targetIds = append(targetIds, id)
+			}
+		}
+		cnt, cerr := dao.SysUser.Ctx(ctx).WhereIn("id", targetIds).Count()
+		if cerr != nil {
+			return nil, xerror.Wrap(xerror.CodeBusinessError, cerr)
+		}
+		if cnt != len(targetIds) {
+			return nil, xerror.New(xerror.CodeParamInvalid, "目标用户不存在或不属于当前租户")
+		}
+	}
 	var newId uint64
 	err = dao.BizMessage.Transaction(ctx, func(ctx context.Context, tx gdb.TX) error {
 		id, ie := tx.Model("biz_message").Ctx(ctx).Data(g.Map{
@@ -163,35 +182,43 @@ func (s *sMessage) SystemCreate(ctx context.Context, in *v1.MessageSystemCreateR
 	return &v1.MessageSystemCreateRes{Id: newId}, nil
 }
 
-// roleMemberUserIds 角色ID -> 成员用户ID (sys_role -> casbin g 策略 -> sys_user)。
+// roleMemberUserIds 角色ID -> 成员用户ID (casbin g 行: v0=用户ID, v1=角色ID, v2=域)。
+// 只展开当前域内的授权关系 (域=租户ID), 再经 sys_user (租户隔离表) 过滤,
+// 保证展开结果只属于本租户。
 func (s *sMessage) roleMemberUserIds(ctx context.Context, roleIds []uint64) []uint64 {
 	if len(roleIds) == 0 {
 		return nil
 	}
-	codes, err := dao.SysRole.Ctx(ctx).Fields("code").
-		WhereIn("id", roleIds).Where("deleted_at IS NULL").Array()
-	if err != nil {
-		return nil
-	}
-	if len(codes) == 0 {
-		return nil
-	}
-	usernames, err := dao.CasbinRule.Ctx(ctx).Fields("v0").
-		Where("ptype", "g").WhereIn("v1", codes).Array()
-	if err != nil || len(usernames) == 0 {
-		return nil
-	}
-	names := make([]string, 0, len(usernames))
-	for _, u := range usernames {
-		if v := strings.TrimSpace(u.String()); v != "" {
-			names = append(names, v)
+	roleStrs := make([]string, 0, len(roleIds))
+	for _, id := range roleIds {
+		if id > 0 {
+			roleStrs = append(roleStrs, strconv.FormatUint(id, 10))
 		}
 	}
-	if len(names) == 0 {
+	if len(roleStrs) == 0 {
+		return nil
+	}
+	dom := contextx.TenantId(ctx)
+	if dom == 0 {
+		dom = consts.TenantPlatformId
+	}
+	vals, err := dao.CasbinRule.Ctx(ctx).Fields("v0").
+		Where("ptype", "g").WhereIn("v1", roleStrs).
+		Where("v2", strconv.FormatUint(dom, 10)).Array()
+	if err != nil || len(vals) == 0 {
+		return nil
+	}
+	userIds := make([]uint64, 0, len(vals))
+	for _, v := range vals {
+		if uid, perr := strconv.ParseUint(strings.TrimSpace(v.String()), 10, 64); perr == nil && uid > 0 {
+			userIds = append(userIds, uid)
+		}
+	}
+	if len(userIds) == 0 {
 		return nil
 	}
 	ids, err := dao.SysUser.Ctx(ctx).Fields("id").
-		WhereIn("username", names).Where("deleted_at IS NULL").Array()
+		WhereIn("id", userIds).Where("deleted_at IS NULL").Array()
 	if err != nil {
 		return nil
 	}

@@ -293,7 +293,7 @@ func TestDialectCanaryWriteHooks(t *testing.T) {
 		if err != nil {
 			t.Fatalf("[%s] unexpected error: %v", d.Name, err)
 		}
-		want := " WHERE (" + d.QuoteWordForTest("id") + "=?) AND " + d.QuoteWordForTest("tenant_id") + " = ?"
+		want := " WHERE ( (" + d.QuoteWordForTest("id") + "=?)) AND " + d.QuoteWordForTest("tenant_id") + " = ?"
 		if cond != want || !reflect.DeepEqual(args, []any{5, uint64(7)}) {
 			t.Fatalf("[%s] cond=%q args=%v, want %q [5 7]", d.Name, cond, args, want)
 		}
@@ -362,7 +362,7 @@ func TestDoubleQuotedIdentifiersNoLongerInvisible(t *testing.T) {
 		t.Fatalf("MySQL baseline changed: %q", cond)
 	}
 	cond, args, err := testDoubleQuote.CondUpdateForTest(ctx, `"sys_user"`, " WHERE id=?", []any{1})
-	if err != nil || cond != ` WHERE id=? AND "tenant_id" = ?` || !reflect.DeepEqual(args, []any{1, uint64(3)}) {
+	if err != nil || cond != ` WHERE ( id=?) AND "tenant_id" = ?` || !reflect.DeepEqual(args, []any{1, uint64(3)}) {
 		t.Fatalf("cond=%q args=%v err=%v", cond, args, err)
 	}
 }

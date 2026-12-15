@@ -228,10 +228,10 @@ func TestHookComposition(t *testing.T) {
 		t.Fatalf("bare-alias update_id should be filled from ctx: %+v", data4)
 	}
 	wantUpdates := []fakeUpdate{
-		{"`sys_user`", data, " WHERE (`id`=?) AND `tenant_id` = ?", []any{5, uint64(3)}},
+		{"`sys_user`", data, " WHERE ( (`id`=?)) AND `tenant_id` = ?", []any{5, uint64(3)}},
 		{"`sys_menu`", data2, " WHERE (`id`=?)", []any{5}},
 		{"`sys_user`", data3, " WHERE (`id`=?)", []any{5}},
-		{"`sys_user` u", data4, " WHERE (`id`=?) AND `tenant_id` = ?", []any{5, uint64(3)}},
+		{"`sys_user` u", data4, " WHERE ( (`id`=?)) AND `tenant_id` = ?", []any{5, uint64(3)}},
 	}
 	if !reflect.DeepEqual(fake.updates, wantUpdates) {
 		t.Fatalf("updates = %+v, want %+v", fake.updates, wantUpdates)
@@ -255,11 +255,11 @@ func TestHookComposition(t *testing.T) {
 		}
 	}
 	wantDeletes := []fakeDelete{
-		{"`sys_user`", " WHERE (`id`=?) AND `tenant_id` = ?", []any{5, uint64(3)}},
+		{"`sys_user`", " WHERE ( (`id`=?)) AND `tenant_id` = ?", []any{5, uint64(3)}},
 		{"`sys_org`", " WHERE `tenant_id` = ?", []any{uint64(3)}},
 		{"`sys_menu`", " WHERE (`id`=?)", []any{5}},
 		{"`sys_user`", " WHERE (`id`=?)", []any{5}},
-		{"`sys_post` u", " WHERE (`u`.`id`=?) AND `tenant_id` = ?", []any{5, uint64(3)}},
+		{"`sys_post` u", " WHERE ( (`u`.`id`=?)) AND `tenant_id` = ?", []any{5, uint64(3)}},
 	}
 	if !reflect.DeepEqual(fake.deletes, wantDeletes) {
 		t.Fatalf("deletes = %+v, want %+v", fake.deletes, wantDeletes)

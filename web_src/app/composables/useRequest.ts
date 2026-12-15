@@ -89,6 +89,8 @@ export function useRequest() {
         if (!silent) ElMessage.error(res.message || '请求失败')
         const bizErr: any = new Error(res.message || `code=${res.code}`)
         bizErr.code = res.code
+        // 已提示标记: 外层 catch 的统一错误分支凭此跳过, 防同一业务错误双弹
+        bizErr.handled = true
         throw bizErr
       }
       return res as unknown as T
@@ -109,23 +111,12 @@ export function useRequest() {
         }
         if (!isRefreshing) {
           isRefreshing = true
+          let newToken = ''
           try {
-            const newToken = await doRefresh(config, userStore)
-            // 重试当前请求
-            const retryHeaders = { ...headers, Authorization: `Bearer ${newToken}` }
-            const retryRes = await $fetch<ApiResult<T>>(fullUrl, { ...fetchOptions, headers: retryHeaders })
-            if (retryRes && typeof retryRes === 'object' && 'code' in retryRes) {
-              if (retryRes.code === 0) {
-                retryPending(newToken)
-                return (retryRes.data ?? null) as T
-              }
-              throw new Error(retryRes.message || 'retry failed')
-            }
-            retryPending(newToken)
-            return retryRes as unknown as T
+            newToken = await doRefresh(config, userStore)
           }
           catch (refreshErr) {
-            // 续期失败: 记录失效 token(后续同 token 的 401 静默), 清空队列并跳转登录
+            // 仅续期失败才清会话: 记录失效 token(后续同 token 的 401 静默), 清空队列并跳转登录
             deadToken = curToken
             pendingQueue.forEach(cb => cb(''))
             pendingQueue = []
@@ -137,6 +128,23 @@ export function useRequest() {
           finally {
             isRefreshing = false
           }
+          // 刷新成功: 先放行队列中的并发请求 (各自携新 token 自行重试),
+          // 再重试当前请求 —— 重试错误只属于本请求, 不得落入上方续期失败分支误杀会话
+          retryPending(newToken)
+          const retryHeaders = { ...headers, Authorization: `Bearer ${newToken}` }
+          const retryRes = await $fetch<ApiResult<T>>(fullUrl, { ...fetchOptions, headers: retryHeaders })
+          if (retryRes && typeof retryRes === 'object' && 'code' in retryRes) {
+            if (retryRes.code === 0) {
+              return (retryRes.data ?? null) as T
+            }
+            // 重试的业务错误与正常请求同口径: 提示一次(silent 生效) + 抛带 code/handled 的 err
+            if (!silent) ElMessage.error(retryRes.message || '请求失败')
+            const retryBizErr: any = new Error(retryRes.message || `code=${retryRes.code}`)
+            retryBizErr.code = retryRes.code
+            retryBizErr.handled = true
+            throw retryBizErr
+          }
+          return retryRes as unknown as T
         }
         else {
           // 已有 refresh 进行中, 将当前请求加入队列
@@ -154,7 +162,12 @@ export function useRequest() {
                     resolve((retryRes.data ?? null) as T)
                     return
                   }
-                  reject(new Error(retryRes.message || 'retry failed'))
+                  // 与主路径同口径: 提示一次(silent 生效) + 带 code/handled 标记
+                  if (!silent) ElMessage.error(retryRes.message || '请求失败')
+                  const retryBizErr: any = new Error(retryRes.message || `code=${retryRes.code}`)
+                  retryBizErr.code = retryRes.code
+                  retryBizErr.handled = true
+                  reject(retryBizErr)
                   return
                 }
                 resolve(retryRes as unknown as T)
@@ -195,6 +208,9 @@ export function useRequest() {
           ElMessage.error('无访问权限')
         }
       }
+      else if (err?.handled) {
+        // 业务错误已在抛出点提示过 (handled 标记): 跳过统一分支, 防同一错误双弹
+      }
       else if (data?.message) {
         if (!silent) ElMessage.error(data.message)
       }
@@ -219,31 +235,62 @@ export function useRequest() {
         }
       }
     }
-    const dlHeaders: Record<string, string> = userStore.token ? { Authorization: `Bearer ${userStore.token}` } : {}
-    if (userStore.actTenantId > 0) dlHeaders['X-Tenant-Id'] = String(userStore.actTenantId)
-    const res = await $fetch.raw(fullUrl.toString(), {
-      responseType: 'blob',
-      headers: dlHeaders,
-    })
-    if (res.status !== 200) {
+    const buildHeaders = (token: string) => {
+      const h: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {}
+      if (userStore.actTenantId > 0) h['X-Tenant-Id'] = String(userStore.actTenantId)
+      return h
+    }
+    const doFetch = (token: string) =>
+      $fetch.raw(fullUrl.toString(), { responseType: 'blob', headers: buildHeaders(token) })
+    /** 解析 Content-Disposition 文件名并触发浏览器保存 */
+    const saveBlob = (res: any) => {
+      const disposition: string = res.headers.get('content-disposition') || ''
+      let filename = 'download.xlsx'
+      const utf8Match = disposition.match(/filename\*=UTF-8''([^;]+)/)
+      if (utf8Match) {
+        filename = decodeURIComponent(utf8Match[1])
+      }
+      else if (disposition.includes('filename=')) {
+        filename = decodeURIComponent(disposition.split('filename=')[1]?.replace(/"/g, '') || filename)
+      }
+      const blob = res._data as Blob
+      const link = document.createElement('a')
+      link.href = URL.createObjectURL(blob)
+      link.download = filename
+      link.click()
+      URL.revokeObjectURL(link.href)
+    }
+    // $fetch.raw 非 2xx 直接抛错, 必须 try/catch 兜底 (原 res.status!==200 分支不可达)
+    try {
+      saveBlob(await doFetch(userStore.token))
+    }
+    catch (err: any) {
+      const status = err?.response?.status ?? err?.status
+      // 401: 与 request() 同口径 —— 先静默续期再用新 token 重试;
+      // 续期失败才清会话回登录页, 重试失败只提示下载失败 (不杀会话)
+      if (status === 401 && import.meta.client) {
+        const curToken = userStore.token
+        if (curToken && curToken !== deadToken) {
+          try {
+            const newToken = await doRefresh(config, userStore)
+            try {
+              saveBlob(await doFetch(newToken))
+            }
+            catch {
+              ElMessage.error('下载失败')
+            }
+          }
+          catch {
+            deadToken = curToken
+            ElMessage.error('登录已过期, 请重新登录')
+            userStore.reset()
+            await navigateTo('/login')
+          }
+          return
+        }
+      }
       ElMessage.error('下载失败')
-      return
     }
-    const disposition = res.headers.get('content-disposition') || ''
-    let filename = 'download.xlsx'
-    const utf8Match = disposition.match(/filename\*=UTF-8''([^;]+)/)
-    if (utf8Match) {
-      filename = decodeURIComponent(utf8Match[1])
-    }
-    else if (disposition.includes('filename=')) {
-      filename = decodeURIComponent(disposition.split('filename=')[1]?.replace(/"/g, '') || filename)
-    }
-    const blob = res._data as Blob
-    const link = document.createElement('a')
-    link.href = URL.createObjectURL(blob)
-    link.download = filename
-    link.click()
-    URL.revokeObjectURL(link.href)
   }
 
   return {

@@ -11,6 +11,7 @@
  */
 import { computed, ref } from 'vue'
 import { useDictApi } from '~/composables/useApi/dict'
+import { useUserStore } from '~/stores/user'
 
 interface DictItem {
   dictLabel: string
@@ -20,21 +21,42 @@ interface DictItem {
 // 模块级缓存: 同一会话多页面共享一次请求
 const cached = ref<Record<string, DictItem[]> | null>(null)
 let pending: Promise<void> | null = null
+// 缓存归属的会话指纹 (用户+租户): 切租户/换账号/登出后指纹变化即丢弃旧缓存重拉,
+// 否则模块级缓存跨会话串数据且永不失效
+let cacheKey = ''
 // API 实例须在 setup 上下文内创建 (useRequest 依赖 Nuxt 上下文), 首次调用时捕获复用
 let dictApi: ReturnType<typeof useDictApi> | null = null
 
+/** 当前会话指纹: 无登录态返回空串 (不拉取) */
+function sessionKey(): string {
+  const userStore = useUserStore()
+  userStore.restore()
+  if (!userStore.token) return ''
+  return `${userStore.userInfo?.userId || 0}:${userStore.actTenantId}`
+}
+
 async function load() {
-  if (!import.meta.client || cached.value)
+  if (!import.meta.client)
+    return
+  const key = sessionKey()
+  if (key !== cacheKey) {
+    cacheKey = key
+    cached.value = null // 会话切换: 丢弃旧缓存, 触发重拉
+  }
+  if (!key || cached.value)
     return
   if (!pending) {
     if (!dictApi)
       return // 未经过 setup 调用 (无上下文), 等待下一次
+    const keyAtFetch = key
     pending = dictApi.all()
       .then((res: any) => {
-        cached.value = res.list || {}
+        // 拉取期间发生会话切换(指纹已变): 丢弃本次结果, 防旧租户数据落地
+        if (cacheKey === keyAtFetch)
+          cached.value = res.list || {}
       })
       .catch(() => {
-        cached.value = {}
+        // 失败不写缓存 (保持 null): 下次 load 重试 —— 原实现把 {} 永久缓存致字典永久为空
       })
       .finally(() => {
         pending = null

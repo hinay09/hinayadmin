@@ -359,6 +359,17 @@ func (s *sFlow) InstanceDetail(ctx context.Context, in *v1.FlowInstanceDetailReq
 	if inst.Status == instStatusDraft && inst.StartUserId != uid && !contextx.IsManagerAdmin(ctx) {
 		return nil, xerror.New(xerror.CodeNotFound, "流程实例不存在")
 	}
+	// 非草稿实例的可见性与评论资格一致 (发起人/审批或抄送参与人/管理员),
+	// 防止同租户任意用户遍历 ID 读取他人审批单表单数据 (IDOR)。
+	if inst.Status != instStatusDraft {
+		visible, verr := canCommentOn(ctx, inst, uid)
+		if verr != nil {
+			return nil, verr
+		}
+		if !visible {
+			return nil, xerror.New(xerror.CodeNotFound, "流程实例不存在")
+		}
+	}
 	formConf, flowConf := inst.FormConf, inst.FlowConf
 	if formConf == "" || flowConf == "" {
 		def, derr := loadDefinition(ctx, inst.DefinitionId)

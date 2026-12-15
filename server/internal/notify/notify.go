@@ -69,24 +69,33 @@ func randomInstanceID() string {
 	return hex.EncodeToString(b)
 }
 
-// hub 连接注册表 (按用户 ID 分组)。
+// subKey 连接注册键: 租户 + 用户。用户 ID 全局唯一, 定向投递本不跨租户; 租户维度
+// 为广播 (PublishAll) 而设 —— 全员系统通知只投给本租户连接, 防止租户 A 的广播
+// 经本地 hub 或 Redis 回放泄漏到同实例的其他租户连接。
+type subKey struct {
+	tenantId uint64
+	userId   uint64
+}
+
+// hub 连接注册表 (按租户+用户分组)。
 type hub struct {
 	mu    sync.RWMutex
-	subs  map[uint64]map[chan Event]struct{}
+	subs  map[subKey]map[chan Event]struct{}
 	total int // 当前连接总数 (与 subs 一致性由 mu 保证)
 }
 
-var h = &hub{subs: make(map[uint64]map[chan Event]struct{})}
+var h = &hub{subs: make(map[subKey]map[chan Event]struct{})}
 
 // ---------------------------------------------------------------------------
 // 本地投递
 // ---------------------------------------------------------------------------
 
 // localDeliver 向本地 hub 的指定用户投递 (直投与订阅回放共用), 去重后逐用户分发。
-func localDeliver(userIds []uint64, title string, level int) {
+// 只投给 tenantId 租户域内的连接。
+func localDeliver(tenantId uint64, userIds []uint64, title string, level int) {
 	for _, id := range dedupeIds(userIds) {
 		h.mu.RLock()
-		for c := range h.subs[id] {
+		for c := range h.subs[subKey{tenantId: tenantId, userId: id}] {
 			select {
 			case c <- Event{Type: "message", Title: title, Level: level}:
 			default: // 慢消费者丢事件, 未读数由轮询对齐
@@ -96,11 +105,14 @@ func localDeliver(userIds []uint64, title string, level int) {
 	}
 }
 
-// localDeliverAll 向本地全部连接投递。
-func localDeliverAll(title string, level int) {
+// localDeliverAll 向本地指定租户的全部连接投递。
+func localDeliverAll(tenantId uint64, title string, level int) {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	for _, set := range h.subs {
+	for key, set := range h.subs {
+		if key.tenantId != tenantId {
+			continue
+		}
 		for c := range set {
 			select {
 			case c <- Event{Type: "message", Title: title, Level: level}:
@@ -128,13 +140,13 @@ func PublishTo(ctx context.Context, userIds []uint64, title string, level int) {
 	if len(userIds) == 0 {
 		return
 	}
-	localDeliver(userIds, title, level)
+	localDeliver(tenantIdOf(ctx), userIds, title, level)
 	publishBus(ctx, &BusEvent{TenantId: tenantIdOf(ctx), UserIds: dedupeIds(userIds), Title: title, Level: level})
 }
 
-// PublishAll 向全部用户发布 (全员系统通知)。
+// PublishAll 向当前租户全部用户发布 (全员系统通知, 不跨租户投递)。
 func PublishAll(ctx context.Context, title string, level int) {
-	localDeliverAll(title, level)
+	localDeliverAll(tenantIdOf(ctx), title, level)
 	publishBus(ctx, &BusEvent{TenantId: tenantIdOf(ctx), All: true, Title: title, Level: level})
 }
 
@@ -231,45 +243,47 @@ func subscribeOnce(ctx context.Context) error {
 			continue // 自己发布的消息本地已直投, 回放会重复
 		}
 		if ev.All {
-			localDeliverAll(ev.Title, ev.Level)
+			localDeliverAll(ev.TenantId, ev.Title, ev.Level)
 		} else {
-			localDeliver(ev.UserIds, ev.Title, ev.Level)
+			localDeliver(ev.TenantId, ev.UserIds, ev.Title, ev.Level)
 		}
 	}
 }
 
-// Subscribe 订阅当前用户的事件流; cancel 必须在连接结束时调用(幂等), 否则占用连接配额。
+// Subscribe 订阅当前用户的事件流 (tenantId 为连接所属租户域, 广播按域隔离投递);
+// cancel 必须在连接结束时调用(幂等), 否则占用连接配额。
 // 超出 MaxConnsPerUser / MaxConnsTotal 时返回错误 (连接端应答 429)。
-func Subscribe(userId uint64) (ch chan Event, cancel func(), err error) {
+func Subscribe(userId, tenantId uint64) (ch chan Event, cancel func(), err error) {
 	startSubscriber() // 惰性启动跨实例订阅
 	if userId == 0 {
 		c := make(chan Event, 8)
 		return c, func() {}, nil
 	}
+	key := subKey{tenantId: tenantId, userId: userId}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.total >= MaxConnsTotal {
 		return nil, nil, fmt.Errorf("连接总数已达上限(%d), 请稍后重试", MaxConnsTotal)
 	}
-	if len(h.subs[userId]) >= MaxConnsPerUser {
+	if len(h.subs[key]) >= MaxConnsPerUser {
 		return nil, nil, fmt.Errorf("同一账号的连接数已达上限(%d), 请关闭多余页面后重试", MaxConnsPerUser)
 	}
 	c := make(chan Event, 8)
-	if h.subs[userId] == nil {
-		h.subs[userId] = make(map[chan Event]struct{})
+	if h.subs[key] == nil {
+		h.subs[key] = make(map[chan Event]struct{})
 	}
-	h.subs[userId][c] = struct{}{}
+	h.subs[key][c] = struct{}{}
 	h.total++
 	return c, func() {
 		h.mu.Lock()
 		defer h.mu.Unlock()
-		if set := h.subs[userId]; set != nil {
+		if set := h.subs[key]; set != nil {
 			if _, ok := set[c]; ok { // 幂等: 重复 cancel 不重复扣减
 				delete(set, c)
 				h.total--
 			}
 			if len(set) == 0 {
-				delete(h.subs, userId)
+				delete(h.subs, key)
 			}
 		}
 	}, nil

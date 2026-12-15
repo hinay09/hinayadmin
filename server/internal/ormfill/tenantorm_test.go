@@ -292,12 +292,21 @@ func TestTenantInjectSelectFailClose(t *testing.T) {
 
 func TestTenantCondUpdate(t *testing.T) {
 	ctx := tenantCtx(7)
-	// 常规追加 (condition 保留前导空格形态, gdb 以 "SET %s%s" 直接拼接)
+	// 常规追加: 原条件整体包裹后再 AND (condition 保留前导空格形态, gdb 以 "SET %s%s" 直接拼接)
 	cond, args, err := tenantCondUpdate(ctx, "`sys_user`", " WHERE (`id`=?)", []any{5})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if cond != " WHERE (`id`=?) AND `tenant_id` = ?" || len(args) != 2 || args[1] != uint64(7) {
+	if cond != " WHERE ( (`id`=?)) AND `tenant_id` = ?" || len(args) != 2 || args[1] != uint64(7) {
+		t.Fatalf("cond=%q args=%v", cond, args)
+	}
+	// 顶层 OR 条件必须整体受控: 不允许 OR 分支绕过租户条件
+	cond, args, err = tenantCondUpdate(ctx, "`sys_user`", " WHERE (`a`=?) OR (`b`=?) LIMIT ?", []any{1, 2, 10})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cond != " WHERE ( (`a`=?) OR (`b`=?) ) AND `tenant_id` = ? LIMIT ?" ||
+		len(args) != 4 || args[0] != 1 || args[1] != 2 || args[2] != uint64(7) || args[3] != 10 {
 		t.Fatalf("cond=%q args=%v", cond, args)
 	}
 	// 空条件 (防御路径): 自带 WHERE 前缀

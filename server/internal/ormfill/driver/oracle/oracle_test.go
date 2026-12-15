@@ -140,7 +140,7 @@ func TestHookWiredOverContribDriver(t *testing.T) {
 				_, e := db.DoDelete(ctx, nil, `"sys_post"`, ` WHERE ("id"=?)`, 5)
 				return e
 			},
-			want: `DELETE FROM "sys_post" WHERE ("id"=5) AND "tenant_id" = 3`,
+			want: `DELETE FROM "sys_post" WHERE ( ("id"=5)) AND "tenant_id" = 3`,
 		},
 		{
 			name: "裸 DML 打隔离表拒绝",

@@ -314,8 +314,13 @@ onMounted(async () => {
     posts.value = opt.posts || []
   } catch {}
 })
-// keep-alive 缓存页: 再次进入时刷新 (发布/停用/发起范围可能已变化)
-onActivated(load)
+// keep-alive 缓存页: 再次进入时刷新 (发布/停用/发起范围可能已变化);
+// 首次进入 onMounted 与 onActivated 会同时触发, 跳过首次 activated 防首屏请求发两遍
+let skipFirstActivated = true
+onActivated(() => {
+  if (skipFirstActivated) { skipFirstActivated = false; return }
+  load()
+})
 </script>
 
 <template>

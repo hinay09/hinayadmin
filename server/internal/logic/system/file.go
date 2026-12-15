@@ -14,6 +14,7 @@ import (
 	"github.com/gogf/gf/v2/os/gtime"
 
 	v1 "hinay.cn/admin/api/system/v1"
+	"hinay.cn/admin/internal/consts"
 	"hinay.cn/admin/internal/dao"
 	"hinay.cn/admin/internal/model"
 	"hinay.cn/admin/internal/service"
@@ -227,6 +228,20 @@ func (s *sFile) Presign(ctx context.Context, req *v1.FilePresignReq) (res *v1.Fi
 func (s *sFile) PresignConfirm(ctx context.Context, req *v1.FilePresignConfirmReq) (res *v1.FilePresignConfirmRes, err error) {
 	key := strings.TrimSpace(req.Key)
 	if !presignKeyPattern.MatchString(key) {
+		return nil, xerror.New(xerror.CodeBusinessError, "非法的文件key")
+	}
+	// 租户前缀归属校验: key 的 tenant/{tid}/ 段必须等于当前租户 (平台租户无前缀,
+	// 与 storage.NewKey 生成口径一致)。否则获知他租户对象 key (业务数据/分享链接
+	// 泄漏) 即可 confirm 落库并换取预签名 GET, 形成跨租户读文件。
+	tid := contextx.TenantId(ctx)
+	if tid == 0 {
+		tid = consts.TenantPlatformId
+	}
+	expectPrefix := ""
+	if tid != consts.TenantPlatformId {
+		expectPrefix = fmt.Sprintf("tenant/%d/", tid)
+	}
+	if !strings.HasPrefix(key, expectPrefix) || (expectPrefix == "" && strings.HasPrefix(key, "tenant/")) {
 		return nil, xerror.New(xerror.CodeBusinessError, "非法的文件key")
 	}
 	ext := strings.ToLower(filepath.Ext(key))

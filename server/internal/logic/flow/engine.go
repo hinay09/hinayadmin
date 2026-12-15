@@ -21,10 +21,12 @@ import (
 	"github.com/gogf/gf/v2/util/gconv"
 
 	v1msg "hinay.cn/admin/api/message/v1"
+	"hinay.cn/admin/internal/consts"
 	"hinay.cn/admin/internal/dao"
 	"hinay.cn/admin/internal/logic/post"
 	"hinay.cn/admin/internal/model/entity"
 	"hinay.cn/admin/internal/service"
+	"hinay.cn/admin/utility/contextx"
 	"hinay.cn/admin/utility/xerror"
 )
 
@@ -365,11 +367,18 @@ func lookupUsers(ctx context.Context, ids []uint64, what string) ([]approverUser
 	return out, nil
 }
 
-// roleUserIds 角色展开为用户 ID (casbin g 行: v0=用户ID, v1=角色ID)。
+// roleUserIds 角色展开为用户 ID (casbin g 行: v0=用户ID, v1=角色ID, v2=域)。
+// 只展开当前域 (域=租户ID) 内的授权关系: 角色 ID 虽全局自增, 缺域过滤在脏数据/
+// 历史行下可能跨域取到用户。
 func roleUserIds(ctx context.Context, roleIds []uint64) ([]uint64, error) {
+	dom := contextx.TenantId(ctx)
+	if dom == 0 {
+		dom = consts.TenantPlatformId
+	}
 	vals, err := dao.CasbinRule.Ctx(ctx).
 		Where("ptype", "g").
 		WhereIn("v1", roleIds).
+		Where("v2", strconv.FormatUint(dom, 10)).
 		Array("v0")
 	if err != nil {
 		return nil, err

@@ -28,7 +28,7 @@ func (c *ControllerV1) MessageEvents(ctx context.Context, req *v1.MessageEventsR
 
 	// 先占连接配额 (每用户/全局上限), 超限在写流响应头之前以 429 拒绝,
 	// 客户端据此停止重连并回落轮询 (MessageBell)。
-	ch, cancel, serr := notify.Subscribe(user.UserId)
+	ch, cancel, serr := notify.Subscribe(user.UserId, contextx.TenantId(ctx))
 	if serr != nil {
 		r.Response.WriteStatus(http.StatusTooManyRequests, g.Map{
 			"code":    xerror.CodeTooManyReq.Code(),

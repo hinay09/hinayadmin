@@ -53,6 +53,9 @@ func (s *sDict) ListByType(ctx context.Context, req *v1.DictDataListReq) (res *v
 
 // Create 新增字典数据项。
 func (s *sDict) Create(ctx context.Context, req *v1.DictDataCreateReq) (res *v1.DictDataCreateRes, err error) {
+	if verr := guardPlatformCatalog(ctx); verr != nil {
+		return nil, verr
+	}
 	id, err := dao.SysDictData.Ctx(ctx).Data(g.Map{
 		"type_id":    req.TypeId,
 		"dict_label": req.DictLabel,
@@ -69,6 +72,9 @@ func (s *sDict) Create(ctx context.Context, req *v1.DictDataCreateReq) (res *v1.
 
 // Update 修改字典数据项。
 func (s *sDict) Update(ctx context.Context, req *v1.DictDataUpdateReq) (res *v1.DictDataUpdateRes, err error) {
+	if verr := guardPlatformCatalog(ctx); verr != nil {
+		return nil, verr
+	}
 	if _, err = dao.SysDictData.Ctx(ctx).
 		Where("id", req.Id).Where("type_id", req.TypeId).Where("deleted_at IS NULL").
 		Data(g.Map{
@@ -85,6 +91,9 @@ func (s *sDict) Update(ctx context.Context, req *v1.DictDataUpdateReq) (res *v1.
 
 // Delete 删除字典数据项。
 func (s *sDict) Delete(ctx context.Context, req *v1.DictDataDeleteReq) (res *v1.DictDataDeleteRes, err error) {
+	if verr := guardPlatformCatalog(ctx); verr != nil {
+		return nil, verr
+	}
 	if _, err = dao.SysDictData.Ctx(ctx).
 		Where("id", req.Id).Where("type_id", req.TypeId).
 		Delete(); err != nil {
@@ -95,6 +104,9 @@ func (s *sDict) Delete(ctx context.Context, req *v1.DictDataDeleteReq) (res *v1.
 
 // Sort 批量排序字典数据项。
 func (s *sDict) Sort(ctx context.Context, req *v1.DictDataSortReq) (res *v1.DictDataSortRes, err error) {
+	if verr := guardPlatformCatalog(ctx); verr != nil {
+		return nil, verr
+	}
 	if len(req.Items) == 0 {
 		return &v1.DictDataSortRes{}, nil
 	}

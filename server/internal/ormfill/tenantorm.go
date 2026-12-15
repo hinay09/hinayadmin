@@ -375,9 +375,13 @@ func (d Dialect) fillInsert(ctx context.Context, table string, list gdb.List) {
 	}
 }
 
-// condUpdate UPDATE/DELETE 注入钩子: condition 追加 AND tenant_id=? (args 末尾追加,
-// 列引用形态取自方言档)。condition 含 tenant_id token → fail-close: 租户条件只由注入器
-// 管理, 业务代码禁止手写。
+// condUpdate UPDATE/DELETE 注入钩子: condition 追加 AND tenant_id=? (列引用形态取自
+// 方言档)。condition 含 tenant_id token → fail-close: 租户条件只由注入器管理, 业务代码
+// 禁止手写。
+// 顶层 OR 风险与 SELECT 相同 (见 injectSelect 注入点注释): gdb 的 WhereOr/WhereOrLike
+// 混用链会在顶层产 OR, 直接尾插 "AND tenant_id=?" 会因 AND 优先级高于 OR 留下未过租户的
+// OR 分支 —— 故原 WHERE 条件整体包裹后再 AND: WHERE (<原条件>) AND tenant_id=?。
+// 尾部子句 (LIMIT ? 等) 保持在包裹之外, 租户参数按占位符位置插入 args 而非盲目追加。
 // 注意 (2026-10-11 e2e 实测): gdb DoUpdate 以 "UPDATE %s SET %s%s" 直接拼接,
 // condition 约定带前导空格 (形如 " WHERE (...)") —— 此处不得 TrimSpace,
 // 空条件时须自带 " WHERE " 前缀。
@@ -389,13 +393,38 @@ func (d Dialect) condUpdate(ctx context.Context, table, condition string, args [
 	if _, whitelisted := tenantTables[d.normalizeTable(table)]; !whitelisted {
 		return condition, args, nil
 	}
-	if masked, merr := d.maskLiterals(condition); merr == nil && indexWord(masked, tenantColumn, 0) >= 0 {
+	masked, merr := d.maskLiterals(condition)
+	if merr != nil {
+		return "", nil, errTenantRefused("UPDATE/DELETE 条件解析失败 (字面量引号未闭合)")
+	}
+	if indexWord(masked, tenantColumn, 0) >= 0 {
 		return "", nil, errTenantRefused("业务代码禁止手写 tenant_id 条件 (租户条件仅注入器管理)")
 	}
 	if strings.TrimSpace(condition) == "" {
 		return " WHERE " + d.quoteWord(tenantColumn) + " = ?", append(args, tid), nil
 	}
-	return condition + " AND " + d.quoteWord(tenantColumn) + " = ?", append(args, tid), nil
+	wherePos := indexWord(masked, "WHERE", 0)
+	if wherePos < 0 {
+		return "", nil, errTenantRefused("UPDATE/DELETE 条件缺少 WHERE, 无安全注入点")
+	}
+	bodyStart := wherePos + len("WHERE")
+	tailPos := d.earliestTailKeyword(masked, bodyStart)
+	tailPoint := len(condition)
+	if tailPos >= 0 {
+		tailPoint = tailPos
+	}
+	out := condition[:bodyStart] + " (" + condition[bodyStart:tailPoint] + ") AND " + d.quoteWord(tenantColumn) + " = ?"
+	if tailPos >= 0 {
+		out += " " + condition[tailPoint:]
+	}
+	// 租户条件占位符位于原条件之后、尾部子句之前: 按位插入 args (LIMIT ? 等尾部
+	// 占位符仍在其后)。
+	k := strings.Count(masked[:tailPoint], "?")
+	outArgs := make([]any, 0, len(args)+1)
+	outArgs = append(outArgs, args[:k]...)
+	outArgs = append(outArgs, tid)
+	outArgs = append(outArgs, args[k:]...)
+	return out, outArgs, nil
 }
 
 // ---------------------------------------------------------------------------

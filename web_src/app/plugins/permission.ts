@@ -7,8 +7,21 @@ import { useUserStore } from '~/stores/user'
 function apply(el: HTMLElement, code: string) {
   if (!code) return
   const userStore = useUserStore()
-  // 菜单/权限未就绪时不做处理, 避免 SSR 或刷新后首帧误判
-  if (!userStore.menusLoaded) return
+  if (!userStore.menusLoaded) {
+    // 菜单/权限未就绪: 订阅 store 待就绪后补判 —— 直接 return 会让本无权按钮
+    // 因挂载早于 menus 加载的竞态残留显示; 元素已卸载则取消订阅防泄漏
+    const unsub = userStore.$subscribe(() => {
+      if (!el.isConnected) {
+        unsub()
+        return
+      }
+      if (userStore.menusLoaded) {
+        unsub()
+        apply(el, code)
+      }
+    })
+    return
+  }
   if (!userStore.hasPermission(code)) {
     el.parentNode?.removeChild(el)
   }

@@ -376,8 +376,13 @@ onMounted(async () => {
     users.value = opt.users || []
   } catch {}
 })
-// keep-alive 缓存页: 再次进入时刷新 (他处操作可能已改变实例状态与统计)
-onActivated(() => { nowTick.value = Date.now(); load(); loadStats() })
+// keep-alive 缓存页: 再次进入时刷新 (他处操作可能已改变实例状态与统计);
+// 首次进入 onMounted 与 onActivated 会同时触发, 跳过首次 activated 防首屏请求发两遍
+let skipFirstActivated = true
+onActivated(() => {
+  if (skipFirstActivated) { skipFirstActivated = false; return }
+  nowTick.value = Date.now(); load(); loadStats()
+})
 onBeforeUnmount(() => { if (ticker) clearInterval(ticker) })
 </script>
 

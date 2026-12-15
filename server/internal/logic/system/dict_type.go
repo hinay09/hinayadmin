@@ -64,6 +64,9 @@ func (s *sDictType) All(ctx context.Context, _ *v1.DictTypeAllReq) (res *v1.Dict
 
 // Create 新增字典类型。
 func (s *sDictType) Create(ctx context.Context, req *v1.DictTypeCreateReq) (res *v1.DictTypeCreateRes, err error) {
+	if verr := guardPlatformCatalog(ctx); verr != nil {
+		return nil, verr
+	}
 	// 检查 type_code 唯一性
 	cnt, _ := dao.SysDictType.Ctx(ctx).
 		Where("type_code", req.TypeCode).
@@ -86,6 +89,9 @@ func (s *sDictType) Create(ctx context.Context, req *v1.DictTypeCreateReq) (res 
 
 // Update 修改字典类型。
 func (s *sDictType) Update(ctx context.Context, req *v1.DictTypeUpdateReq) (res *v1.DictTypeUpdateRes, err error) {
+	if verr := guardPlatformCatalog(ctx); verr != nil {
+		return nil, verr
+	}
 	// 检查 type_code 唯一性（排除自身）
 	cnt, _ := dao.SysDictType.Ctx(ctx).
 		Where("type_code", req.TypeCode).
@@ -110,6 +116,9 @@ func (s *sDictType) Update(ctx context.Context, req *v1.DictTypeUpdateReq) (res 
 
 // Delete 删除字典类型（有子项则拒绝删除）。
 func (s *sDictType) Delete(ctx context.Context, req *v1.DictTypeDeleteReq) (res *v1.DictTypeDeleteRes, err error) {
+	if verr := guardPlatformCatalog(ctx); verr != nil {
+		return nil, verr
+	}
 	// 检查是否有子项
 	cnt, _ := dao.SysDictData.Ctx(ctx).
 		Where("type_id", req.Id).

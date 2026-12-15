@@ -144,7 +144,7 @@ func findLoginUser(ctx context.Context, account string) (*model.SysUser, error) 
 // 密码为前端用一次性公钥加密的 RSA 密文, 服务端解密后再走 bcrypt 校验。
 // 带 IP+账号 双维度失败计数防暴力破解: 窗口内失败超过 consts.LoginFailMax 次后临时锁定。
 func (s *sAuth) Login(ctx context.Context, req *v1.LoginReq) (res *v1.LoginRes, err error) {
-	failKey := consts.LoginFailPrefix + clientIp(ctx) + ":" + req.Username
+	failKey := consts.LoginFailPrefix + clientIp(ctx) + ":" + accountDim(req.Username)
 	ip, ua := clientIp(ctx), requestUserAgent(ctx)
 	// 锁定检查: 窗口内失败次数已达上限
 	if n, rerr := g.Redis().GroupString().Get(ctx, failKey); rerr == nil && n != nil && !n.IsNil() && n.Int64() >= consts.LoginFailMax {
@@ -310,9 +310,19 @@ func (s *sAuth) TotpLogin(ctx context.Context, req *v1.TotpLoginReq) (res *v1.To
 		_, _ = g.Redis().GroupGeneric().Del(ctx, ticketKey, failKey)
 		return nil, xerror.New(xerror.CodeUserDisabled)
 	}
-	if tsc, tscErr := tenantScopeForUser(ctx, u); tscErr == nil {
-		ctx = tsc
+	// 租户禁用/到期/行缺失与密码登录同口径: 拒绝换取 token
+	// (此前忽略错误继续签发, 与"已登录会话全部拦截"的租户拦截语义不一致)。
+	tsc, tscErr := tenantScopeForUser(ctx, u)
+	if tscErr != nil {
+		_, _ = g.Redis().GroupGeneric().Del(ctx, ticketKey, failKey)
+		service.LoginLog().Record(ctx, model.LoginLogEntry{
+			TenantId: consts.TenantPlatformId,
+			UserId:   userId, Status: consts.LoginLogStatusFail,
+			Message: "两步验证入口拦截: " + tscErr.Error(), Ip: ip, UserAgent: ua,
+		})
+		return nil, tscErr
 	}
+	ctx = tsc
 
 	// 票据一次性: 换取 token 成功即销毁
 	_, _ = g.Redis().GroupGeneric().Del(ctx, ticketKey, failKey)
@@ -402,6 +412,13 @@ func mustChangePwdFlag(ctx context.Context, u *model.SysUser) bool {
 
 // dummyBcryptHash 任意随机明文的合法 bcrypt 哈希, 仅用于用户不存在时制造等时比较。
 const dummyBcryptHash = "$2a$10$7EqJtq98hPqEX7fNZaFWoOhi5B0G1S3kA9dQ5tqKqQ9wYvJmQ3kOu"
+
+// accountDim 频控 Redis key 的账号维度: 统一小写。username 列 utf8mb4_general_ci
+// 等值比较不区分大小写 (Admin/ADMIN 命中同一用户), 若按原始输入分桶, 大小写
+// 变体可各自持有独立的失败额度, 使"N 次锁定"形同虚设。
+func accountDim(account string) string {
+	return strings.ToLower(strings.TrimSpace(account))
+}
 
 // clientIp 从请求上下文提取客户端 IP。
 func clientIp(ctx context.Context) string {

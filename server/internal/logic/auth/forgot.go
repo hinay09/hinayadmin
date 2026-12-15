@@ -39,7 +39,7 @@ import (
 // 防护分层: 单 IP 限流 (兜底, 防换账号轰炸) → 图形验证码 (与登录/注册同款, 挡脚本)
 // → 租户解析 → 单账号频控; 响应恒回空 maskedPhone, 不区分账号状态 (防枚举)。
 func (s *sAuth) ForgotSendCode(ctx context.Context, req *v1.ForgotSendCodeReq) (res *v1.ForgotSendCodeRes, err error) {
-	account := strings.TrimSpace(req.Account)
+	account := accountDim(req.Account) // 频控与日志统一小写口径, 防大小写变体绕过单账号锁定
 	ip, ua := clientIp(ctx), requestUserAgent(ctx)
 
 	// 单 IP 限流: 按账号的间隔/日限换账号即可绕过, IP 维度封顶短信成本与轰炸面
@@ -118,7 +118,7 @@ func (s *sAuth) ForgotReset(ctx context.Context, req *v1.ForgotResetReq) (res *v
 	if gerr := demox.Guard(ctx); gerr != nil {
 		return nil, gerr // demo 模式拦截密码重置 (与改密/管理员重置同口径)
 	}
-	account := strings.TrimSpace(req.Account)
+	account := accountDim(req.Account) // 频控与日志统一小写口径, 防大小写变体绕过单账号锁定
 	ip, ua := clientIp(ctx), requestUserAgent(ctx)
 
 	tenant, terr := ResolveTenantForLogin(ctx, req.TenantCode)

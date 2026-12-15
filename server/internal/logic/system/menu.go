@@ -108,6 +108,9 @@ func (s *sMenu) Detail(ctx context.Context, req *v1.MenuDetailReq) (res *v1.Menu
 
 // Create 新增。
 func (s *sMenu) Create(ctx context.Context, req *v1.MenuCreateReq) (res *v1.MenuCreateRes, err error) {
+	if verr := guardPlatformCatalog(ctx); verr != nil {
+		return nil, verr
+	}
 	if req.Status == 0 {
 		req.Status = consts.StatusEnabled
 	}
@@ -125,6 +128,9 @@ func (s *sMenu) Create(ctx context.Context, req *v1.MenuCreateReq) (res *v1.Menu
 
 // Update 修改。
 func (s *sMenu) Update(ctx context.Context, req *v1.MenuUpdateReq) (res *v1.MenuUpdateRes, err error) {
+	if verr := guardPlatformCatalog(ctx); verr != nil {
+		return nil, verr
+	}
 	if _, err = dao.SysMenu.Ctx(ctx).Where("id", req.Id).Data(g.Map{
 		"parent_id": req.ParentId, "name": req.Name, "type": req.Type,
 		"path": req.Path, "component": req.Component, "icon": req.Icon,
@@ -138,6 +144,10 @@ func (s *sMenu) Update(ctx context.Context, req *v1.MenuUpdateReq) (res *v1.Menu
 
 // Delete 软删除 (含子节点检查)。
 func (s *sMenu) Delete(ctx context.Context, req *v1.MenuDeleteReq) (res *v1.MenuDeleteRes, err error) {
+	if verr := guardPlatformCatalog(ctx); verr != nil {
+		return nil, verr
+	}
+
 	cnt, _ := dao.SysMenu.Ctx(ctx).Where("parent_id", req.Id).Where("deleted_at IS NULL").Count()
 	if cnt > 0 {
 		return nil, xerror.New(xerror.CodeBusinessError, "存在子菜单, 请先删除子菜单")

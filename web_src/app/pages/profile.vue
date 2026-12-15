@@ -6,7 +6,7 @@
  * - 头像: AvatarCropper 选图 -> 弹窗裁剪(1:1) -> /auth/avatar 即时上传生效
  * 数据接口: GET/PUT /auth/profile, PUT /auth/password, /auth/totp/*
  */
-import { reactive, ref, computed, onMounted } from 'vue'
+import { reactive, ref, computed, onMounted, watch } from 'vue'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import QRCode from 'qrcode'
 import {
@@ -41,6 +41,10 @@ const route = useRoute()
 const configStore = useConfigStore()
 // 路由携带 ?tab=password 时直接定位改密页 (强制改密场景由路由守卫跳入)
 const activeTab = ref<'basic' | 'password' | 'security'>(route.query.tab === 'password' ? 'password' : 'basic')
+// 页面已打开时路由 query 再变化 (如强制改密中途跳入) 同步页签, 不只在 setup 读一次
+watch(() => route.query.tab, (tab) => {
+  if (tab === 'basic' || tab === 'password' || tab === 'security') activeTab.value = tab
+})
 
 /* ---- 密码策略提示 (读取全局配置 sys.password.*, 与后端校验同源) ---- */
 const pwdPolicyMinLen = computed(() => configStore.getNumber('sys.password.min_length', 6))

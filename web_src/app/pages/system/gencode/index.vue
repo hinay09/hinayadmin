@@ -3,7 +3,7 @@
  * 代码生成 (gencode): 选表 -> 配置模块/标题/列勾选 -> 预览 / zip 下载 / 直写源码树。
  * 直写仅开发环境可用 (需后端从源码目录启动且 gencode.enable=true)。
  */
-import { ref, reactive, computed } from 'vue'
+import { ref, reactive, computed, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Search, View, Download, DocumentChecked, SetUp } from '@element-plus/icons-vue'
 import { useGencodeApi, type GencodeColumnConf } from '~/composables/useApi'
@@ -41,7 +41,8 @@ async function loadTables() {
     tableLoading.value = false
   }
 }
-loadTables()
+// 首屏表清单放 onMounted: 顶层直接调用会在 SSR 期间发出必失败的无会话请求
+onMounted(loadTables)
 
 // ---- 列配置 ----
 interface ColRow {

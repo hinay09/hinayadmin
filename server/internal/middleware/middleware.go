@@ -318,8 +318,15 @@ func userAccessState(ctx context.Context, userId uint64) (accessState, bool) {
 
 	// 演示模式放行强制改密拦截: 改密接口已被 demox.Guard 禁止,
 	// 若仍按 428 锁定到改密页, 用户将被困在永远无法完成的改密流程 (前后端死锁)。
+	// 密码过期判定须按用户归属租户的策略: pwdpolicy 按租户缓存/读取覆盖键, 而
+	// 本中间件此处尚未注入租户 ctx —— 直接用查询到的 u.tenant_id 构造判定上下文,
+	// 否则所有租户共用平台策略 (与登录响应的 mustChangePwd 口径互相矛盾)。
+	pwdCtx := ctx
+	if homeTid := row["tenant_id"].Uint64(); homeTid > 0 {
+		pwdCtx = contextx.WithTenant(ctx, &model.TenantInfo{Id: homeTid, Code: st.tenantCodeStr, Inject: false})
+	}
 	st.pwdBlocked = !demox.Enabled(ctx) &&
-		(row["must_change_pwd"].Int() == 1 || pwdpolicy.Expired(ctx, row["pwd_updated_at"].GTime()))
+		(row["must_change_pwd"].Int() == 1 || pwdpolicy.Expired(pwdCtx, row["pwd_updated_at"].GTime()))
 	return st, true
 }
 

@@ -88,11 +88,17 @@ async function connectSse() {
       }
       return
     }
-    // 401=会话失效(登出/被踢/token 过期): 停止一切轮询与重连, 交由 useRequest/
-    // 路由守卫回登录页。仅当 token 已被静默续签换新(轮换竞态)时择机重连。
+    // 401=会话可能已失效(登出/被踢/token 过期): 先借 useRequest 通道做一次静默续期
+    // (并发刷新队列/deadToken 闩锁/失败清会话跳登录全部复用, 不另起一套);
+    // 会话仍在则以新 token 退避重连, 续期也失败才由 token watcher 触发 stopAll。
     if (res.status === 401) {
-      if (userStore.token && userStore.token !== tokenUsed) scheduleSseReconnect()
-      else stopAll()
+      if (userStore.token && userStore.token !== tokenUsed) {
+        scheduleSseReconnect() // token 已被其他请求续签换新 (轮换竞态)
+        return
+      }
+      try { await api.unreadCount() } catch {}
+      if (disposed || !userStore.token) return // 续期失败: useRequest 已清会话跳登录
+      scheduleSseReconnect()
       return
     }
     if (!res.ok || !res.body) throw new Error(`sse ${res.status}`)

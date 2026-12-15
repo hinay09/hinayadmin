@@ -32,8 +32,14 @@ const webhookTextMax = 2000
 // webhookHTTPTimeout 单次投递 HTTP 超时。
 const webhookHTTPTimeout = 10 * time.Second
 
-// webhookClient 投递专用客户端 (带超时, 禁止跟随重定向避免机器人地址变更后被带偏)。
-var webhookClient = &http.Client{Timeout: webhookHTTPTimeout}
+// webhookClient 投递专用客户端 (带超时, 禁止跟随重定向避免机器人地址变更后被带偏
+// —— http.Client 默认跟随 10 次重定向, 会把通知正文 POST 到攻击者控制的跳转目标)。
+var webhookClient = &http.Client{
+	Timeout: webhookHTTPTimeout,
+	CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
 
 func (w *webhookChannel) Name() string { return "webhook_" + w.kind }
 

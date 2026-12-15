@@ -107,15 +107,35 @@ func (s *sAuth) Register(ctx context.Context, req *v1.RegisterReq) (res *v1.Regi
 		return nil, xerror.New(xerror.CodeUsernameExists)
 	}
 
-	// 绑定内置普通角色 (固定ID=2): 角色被删/被禁用时跳过绑定仅告警,
-	// 注册本身不因此失败 —— 无角色用户仍可登录, 由管理员后续补配。
-	roleOk, _ := dao.SysRole.Ctx(ctx).
-		Where("id", consts.RoleCommonId).
-		Where("status", consts.StatusEnabled).
-		Where("deleted_at IS NULL").
-		Count()
-	if roleOk > 0 {
-		if serr := casbinx.SetUserRoles(ctx, uint64(id), []uint64{consts.RoleCommonId}); serr != nil {
+	// 绑定普通角色: 平台租户绑内置 ID=2; 非平台租户改查本租户 code=common 的启用角色
+	// (角色 ID 全局自增, 平台角色 2 的 p 策略全在平台域, 跨域绑定只会"有角色无权限";
+	// 租户管理员按 code=common 约定自建普通角色即被自动绑定)。
+	// 角色缺失/被禁用时跳过绑定仅告警, 注册本身不因此失败 —— 无角色用户仍可登录,
+	// 由管理员后续补配。
+	roleId := consts.RoleCommonId
+	if tenant.Id != consts.TenantPlatformId {
+		roleId = 0
+		if rid, rerr := dao.SysRole.Ctx(ctx).
+			Fields("id").
+			Where("code", "common").
+			Where("status", consts.StatusEnabled).
+			Where("deleted_at IS NULL").
+			Value(); rerr == nil {
+			roleId = rid.Uint64()
+		}
+	}
+	if roleId > 0 {
+		roleOk, _ := dao.SysRole.Ctx(ctx).
+			Where("id", roleId).
+			Where("status", consts.StatusEnabled).
+			Where("deleted_at IS NULL").
+			Count()
+		if roleOk == 0 {
+			roleId = 0
+		}
+	}
+	if roleId > 0 {
+		if serr := casbinx.SetUserRoles(ctx, uint64(id), []uint64{roleId}); serr != nil {
 			g.Log().Errorf(ctx, "Register SetUserRoles failed, userId=%d err=%v", id, serr)
 			rollbackRegisterUser(ctx, id)
 			return nil, xerror.Wrap(xerror.CodeBusinessError, serr, "分配默认角色失败")

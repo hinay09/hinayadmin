@@ -8,7 +8,7 @@
  * notifyTodoCountChanged() 可在任意 client 代码中调用。
  * (与 docs/flow-frontend.md §5 方式B 的 useFlowTodos(flowKey) 业务列表打标组合式是两回事, 勿混名)
  */
-import { ref, watch } from 'vue'
+import { getCurrentScope, onScopeDispose, ref, watch } from 'vue'
 import { useFlowApi } from '~/composables/useApi'
 import { useUserStore } from '~/stores/user'
 
@@ -46,7 +46,8 @@ export function useTodoCount() {
 
   if (import.meta.client && !bound) {
     bound = true
-    window.addEventListener('flow:todo-count-changed', () => refresh())
+    const onChanged = () => refresh()
+    window.addEventListener('flow:todo-count-changed', onChanged)
     // 登出/会话失效即清零
     watch(() => userStore.token, (t) => {
       if (!t) {
@@ -60,6 +61,15 @@ export function useTodoCount() {
       if (timer) clearTimeout(timer)
       timer = setTimeout(refresh, 800)
     })
+    // 绑定随组件作用域销毁复位 (watcher 由 scope 自动停止): 登出布局卸载后
+    // 若 bound 残留 true, 重新登录将永不再注册监听, 且计数停留在上一用户
+    if (getCurrentScope()) {
+      onScopeDispose(() => {
+        bound = false
+        window.removeEventListener('flow:todo-count-changed', onChanged)
+        if (timer) clearTimeout(timer)
+      })
+    }
   }
 
   return { todo: todoCount, cc: ccCount, refresh }

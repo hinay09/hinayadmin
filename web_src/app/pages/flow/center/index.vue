@@ -464,8 +464,13 @@ onMounted(() => {
   refreshCounts()
   ticker = setInterval(() => { nowTick.value = Date.now() }, 30000)
 })
-// keep-alive 缓存页: 再次进入时刷新 (列表/统计/角标可能已被他处操作改变)
-onActivated(() => { nowTick.value = Date.now(); load(); loadStats(); refreshCounts() })
+// keep-alive 缓存页: 再次进入时刷新 (列表/统计/角标可能已被他处操作改变);
+// 首次进入 onMounted 与 onActivated 会同时触发, 跳过首次 activated 防首屏请求发两遍
+let skipFirstActivated = true
+onActivated(() => {
+  if (skipFirstActivated) { skipFirstActivated = false; return }
+  nowTick.value = Date.now(); load(); loadStats(); refreshCounts()
+})
 onBeforeUnmount(() => { if (ticker) clearInterval(ticker) })
 </script>
 
