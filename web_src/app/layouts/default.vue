@@ -302,7 +302,7 @@ function handleFullscreen() {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  box-shadow: 2px 0 10px rgba(24, 60, 120, 0.06);
+  box-shadow: 2px 0 10px color-mix(in srgb, var(--el-color-primary) 10%, transparent);
 }
 /* 双层菜单布局: aside 变为横向两列 (窄图标栏 + 子菜单面板) */
 .app-aside--dual {
@@ -446,7 +446,7 @@ function handleFullscreen() {
   align-items: center;
   justify-content: center;
   background: linear-gradient(135deg, var(--el-color-primary-light-3), var(--el-color-primary));
-  box-shadow: 0 4px 10px rgba(47, 111, 216, 0.28);
+  box-shadow: 0 4px 10px color-mix(in srgb, var(--el-color-primary) 28%, transparent);
   transition: transform .25s;
 }
 /* hover 品牌区时徽章俏皮微倾 */
@@ -531,7 +531,7 @@ function handleFullscreen() {
   height: 18px;
   border-radius: 2px;
   background: var(--el-color-primary);
-  box-shadow: 0 0 8px rgba(64, 158, 255, 0.4);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--el-color-primary) 40%, transparent);
 }
 .app-menu :deep(.el-menu-item.is-active .el-icon) {
   color: var(--el-color-primary);
@@ -624,7 +624,7 @@ function handleFullscreen() {
   background: linear-gradient(135deg, var(--el-color-primary-light-3), var(--el-color-primary));
   color: #fff;
   font-weight: 600;
-  box-shadow: 0 0 0 2px rgba(64, 158, 255, 0.18);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--el-color-primary) 18%, transparent);
 }
 .username {
   font-size: 14px;

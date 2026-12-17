@@ -541,7 +541,7 @@ async function handleSubmit() {
 .form-box :deep(.el-input__wrapper.is-focus) {
   box-shadow:
     0 0 0 1px var(--el-color-primary) inset,
-    0 0 0 4px rgba(64, 158, 255, 0.15);
+    0 0 0 4px color-mix(in srgb, var(--el-color-primary) 15%, transparent);
 }
 .form-box :deep(.el-form-item__label) {
   font-weight: 500;
@@ -558,18 +558,18 @@ async function handleSubmit() {
   border: none;
   border-radius: 10px;
   background: var(--el-color-primary);
-  box-shadow: 0 6px 16px rgba(64, 158, 255, 0.28);
+  box-shadow: 0 6px 16px color-mix(in srgb, var(--el-color-primary) 28%, transparent);
   transition: transform 0.15s, background-color 0.2s, box-shadow 0.2s;
 }
 .form-box :deep(.el-button.register-btn:hover:not(.is-disabled):not(.is-loading)) {
-  background: #3375d6;
-  box-shadow: 0 8px 20px rgba(64, 158, 255, 0.36);
+  background: var(--el-color-primary-dark-2);
+  box-shadow: 0 8px 20px color-mix(in srgb, var(--el-color-primary) 36%, transparent);
   transform: translateY(-1px);
 }
 .form-box :deep(.el-button.register-btn:active:not(.is-disabled):not(.is-loading)) {
-  background: #2b68c2;
+  background: color-mix(in srgb, var(--el-color-primary) 70%, #000);
   transform: translateY(0);
-  box-shadow: 0 4px 12px rgba(64, 158, 255, 0.24);
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--el-color-primary) 24%, transparent);
 }
 /* hover 时按钮箭头右滑 */
 .form-box :deep(.el-button.register-btn .el-icon) {
@@ -654,7 +654,7 @@ async function handleSubmit() {
     display: flex;
   }
   .form-brand .brand-badge {
-    box-shadow: 0 4px 12px rgba(64, 158, 255, 0.25);
+    box-shadow: 0 4px 12px color-mix(in srgb, var(--el-color-primary) 25%, transparent);
   }
   .form-copyright {
     display: block;

@@ -12,9 +12,9 @@ body {
   color: var(--el-text-color-primary);
 }
 
-/* 选中文字用浅蓝, 与全局主色呼应 */
+/* 选中文字用浅主色, 跟随主题色切换 */
 ::selection {
-  background: rgba(64, 158, 255, 0.22);
+  background: color-mix(in srgb, var(--el-color-primary) 22%, transparent);
 }
 
 /* 表格数字等宽, 对齐更利落 */
