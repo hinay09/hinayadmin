@@ -5,7 +5,7 @@
  * 固定头部 / 侧边栏 Logo / 多标签页 / 全屏水印,
  * 顶栏齿轮 (SettingDrawer) 可切换暗黑模式与主题色。
  */
-import { computed, ref, onMounted, watch } from 'vue'
+import { computed, ref, onMounted, onBeforeUnmount, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { ElMessageBox, ElMessage } from 'element-plus'
 import {
@@ -38,8 +38,24 @@ const router = useRouter()
 const api = useAuthApi()
 
 // 全局配置(sys_config)驱动品牌区/页脚展示; 会话内只拉取一次, 失败静默回退默认值
+let mobileMedia: MediaQueryList | null = null
+const isMobile = ref(false)
+const mobileOpen = ref(false)
+
+function syncMobile() {
+  isMobile.value = mobileMedia?.matches ?? false
+  if (!isMobile.value) mobileOpen.value = false
+}
+
 onMounted(() => {
   configStore.ensureLoaded()
+  mobileMedia = window.matchMedia('(max-width: 768px)')
+  syncMobile()
+  mobileMedia.addEventListener('change', syncMobile)
+})
+
+onBeforeUnmount(() => {
+  mobileMedia?.removeEventListener('change', syncMobile)
 })
 
 // 后端 /auth/menus 已返回菜单树, 仅过滤掉按钮节点。
@@ -58,6 +74,7 @@ const activeRoot = ref<MenuNode | null>(null)
 watch(
   [() => route.path, menuTree],
   () => {
+    if (isMobile.value) mobileOpen.value = false
     const matched = findRootByPath(menuTree.value, route.path)
     if (matched) {
       activeRoot.value = matched
@@ -76,6 +93,7 @@ const sidebarMenus = computed(() => (isMix.value ? activeRoot.value?.children ||
 
 // aside 宽度: 经典 = 220/64 (collapse); 双层 = 图标栏 64 + 面板 220 (面板隐藏时仅 64)
 const asideWidth = computed(() => {
+  if (isMobile.value) return isMix.value && hasPanel.value && !collapse.value ? '284px' : '220px'
   if (!isMix.value) return collapse.value ? '64px' : '220px'
   return !hasPanel.value || collapse.value ? '64px' : '284px'
 })
@@ -110,6 +128,11 @@ const breadcrumb = computed<MenuNode[]>(() => {
   dfs(menuTree.value, [])
   return trail
 })
+
+function handleSidebarToggle() {
+  if (isMobile.value) mobileOpen.value = !mobileOpen.value
+  else collapse.value = !collapse.value
+}
 
 async function handleLogout() {
   try {
@@ -152,7 +175,11 @@ function handleFullscreen() {
 
 <template>
   <el-container class="app-layout">
-    <el-aside :width="asideWidth" class="app-aside" :class="{ 'app-aside--dual': isMix }">
+    <el-aside
+      :width="asideWidth"
+      class="app-aside"
+      :class="{ 'app-aside--dual': isMix, 'is-mobile': isMobile, 'is-mobile-open': mobileOpen }"
+    >
       <!-- 双层菜单: 窄图标栏 (一级菜单, 图标+名称竖排, 面板收起时常驻) -->
       <div v-if="isMix" class="rail">
         <div v-if="showLogo" class="rail-logo">
@@ -221,12 +248,13 @@ function handleFullscreen() {
         </el-menu>
       </div>
     </el-aside>
+    <div v-if="isMobile && mobileOpen" class="sidebar-mask" @click="mobileOpen = false" />
     <el-container class="app-body" :class="{ 'app-body--scroll': !fixedHeader }">
       <el-header class="app-header">
         <div class="header-left">
-          <el-tooltip :content="isMix ? (collapse ? '展开面板' : '收起面板') : (collapse ? '展开菜单' : '收起菜单')" placement="bottom">
-            <el-icon class="header-action" @click="collapse = !collapse">
-              <component :is="collapse ? Expand : Fold" />
+          <el-tooltip :content="isMobile ? (mobileOpen ? '收起菜单' : '展开菜单') : isMix ? (collapse ? '展开面板' : '收起面板') : (collapse ? '展开菜单' : '收起菜单')" placement="bottom">
+            <el-icon class="header-action" @click="handleSidebarToggle">
+              <component :is="(isMobile ? !mobileOpen : collapse) ? Expand : Fold" />
             </el-icon>
           </el-tooltip>
           <el-breadcrumb separator="/" class="app-breadcrumb">
@@ -242,10 +270,10 @@ function handleFullscreen() {
         <div class="header-right">
           <MenuSearch />
           <el-tooltip content="刷新" placement="bottom">
-            <el-icon class="header-action" @click="handleRefresh"><Refresh /></el-icon>
+            <el-icon class="header-action header-action--desktop" @click="handleRefresh"><Refresh /></el-icon>
           </el-tooltip>
           <el-tooltip content="全屏" placement="bottom">
-            <el-icon class="header-action" @click="handleFullscreen"><FullScreen /></el-icon>
+            <el-icon class="header-action header-action--desktop" @click="handleFullscreen"><FullScreen /></el-icon>
           </el-tooltip>
           <SettingDrawer />
           <TenantSwitcher />
@@ -649,5 +677,58 @@ function handleFullscreen() {
   font-size: 12px;
   padding: 0;
   flex-shrink: 0;
+}
+
+/* 移动端侧栏离屏，避免固定侧栏把内容区压缩到不可用 */
+@media (max-width: 768px) {
+  .app-aside.is-mobile {
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: 1000;
+    max-width: 84vw;
+    height: 100vh;
+    transform: translateX(-100%);
+    transition: transform .2s, width .2s;
+  }
+  .app-aside.is-mobile.is-mobile-open {
+    transform: translateX(0);
+  }
+  .sidebar-mask {
+    position: fixed;
+    inset: 0;
+    z-index: 999;
+    background: var(--el-overlay-color-lighter);
+  }
+  .app-body {
+    width: 100%;
+    min-width: 0;
+  }
+  .app-header {
+    padding: 0 10px;
+  }
+  .app-breadcrumb,
+  .header-action--desktop,
+  .username,
+  .caret,
+  .header-right :deep(.ms-trigger),
+  .header-right :deep(.el-divider) {
+    display: none;
+  }
+  .header-left,
+  .header-right {
+    flex-shrink: 0;
+  }
+  .user-info {
+    padding: 0 4px;
+  }
+  .app-main {
+    padding: 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-aside.is-mobile {
+    transition: none;
+  }
 }
 </style>

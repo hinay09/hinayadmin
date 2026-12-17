@@ -9,13 +9,15 @@ export default defineNuxtConfig({
   ],
 
   css: [
+    // 显式加载完整组件样式，避免自动按需注入失效时容器/菜单等基础布局全部塌陷
+    'element-plus/dist/index.css',
     '~/assets/styles/global.css',
     // Element Plus 暗黑模式变量 (<html> 挂 dark 类即生效), 由布局设置的暗黑开关驱动
     'element-plus/theme-chalk/dark/css-vars.css',
   ],
 
   elementPlus: {
-    importStyle: 'css',
+    importStyle: false,
     defaultLocale: 'zh-cn',
   },
 
