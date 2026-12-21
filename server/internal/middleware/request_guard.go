@@ -14,6 +14,7 @@ import (
 	"github.com/gogf/gf/v2/frame/g"
 	"github.com/gogf/gf/v2/net/ghttp"
 
+	"hinay.cn/admin/utility/ipx"
 	"hinay.cn/admin/utility/xerror"
 )
 
@@ -98,7 +99,7 @@ func RequestGuard(r *ghttp.Request) {
 	}
 	if rejection := inspectRequest(r.Request, cfg); rejection != nil {
 		g.Log().Warningf(r.Context(), "request guarded: ip=%s method=%s path=%q reason=%s",
-			r.GetClientIp(), r.Method, r.URL.Path, rejection.reason)
+			ipx.FromRequest(r.Context(), r), r.Method, r.URL.Path, rejection.reason)
 		r.Response.WriteStatus(rejection.status, g.Map{
 			"code":    xerror.CodeParamInvalid.Code(),
 			"message": rejection.message,

@@ -27,6 +27,7 @@ import (
 	"hinay.cn/admin/internal/service"
 	"hinay.cn/admin/utility/contextx"
 	"hinay.cn/admin/utility/demox"
+	"hinay.cn/admin/utility/ipx"
 	"hinay.cn/admin/utility/jwtx"
 	"hinay.cn/admin/utility/tenantx"
 	"hinay.cn/admin/utility/xerror"
@@ -550,7 +551,7 @@ func OperationLog(r *ghttp.Request) {
 	}
 
 	path := r.URL.Path
-	clientIp := r.GetClientIp()
+	clientIp := ipx.FromRequest(r.Context(), r)
 	userAgent := r.Header.Get("User-Agent")
 	requestId := r.GetCtxVar(consts.CtxRequestIdName, "").String()
 	start := time.Now()
@@ -683,7 +684,7 @@ func AccessLog(r *ghttp.Request) {
 	method := r.Method
 	path := r.URL.Path
 	query := truncateForColumn(r.URL.RawQuery, 512)
-	clientIp := r.GetClientIp()
+	clientIp := ipx.FromRequest(r.Context(), r)
 	userAgent := r.Header.Get("User-Agent")
 	requestId := r.GetCtxVar(consts.CtxRequestIdName, "").String()
 	start := time.Now()
@@ -1011,8 +1012,8 @@ func RateLimit(r *ghttp.Request) {
 		r.Middleware.Next()
 		return
 	}
-	if !globalLimiter.allow(r.GetClientIp()) {
-		g.Log().Warningf(r.Context(), "rate limited: ip=%s path=%s", r.GetClientIp(), r.URL.Path)
+	if !globalLimiter.allow(ipx.FromRequest(r.Context(), r)) {
+		g.Log().Warningf(r.Context(), "rate limited: ip=%s path=%s", ipx.FromRequest(r.Context(), r), r.URL.Path)
 		r.Response.WriteStatus(http.StatusTooManyRequests, g.Map{
 			"code":    xerror.CodeTooManyReq.Code(),
 			"message": xerror.CodeTooManyReq.Message(),

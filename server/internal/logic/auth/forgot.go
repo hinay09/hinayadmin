@@ -30,6 +30,7 @@ import (
 	"hinay.cn/admin/internal/pwdpolicy"
 	"hinay.cn/admin/internal/service"
 	"hinay.cn/admin/internal/sms"
+	"hinay.cn/admin/utility/attemptx"
 	"hinay.cn/admin/utility/demox"
 	"hinay.cn/admin/utility/password"
 	"hinay.cn/admin/utility/xerror"
@@ -134,18 +135,20 @@ func (s *sAuth) ForgotReset(ctx context.Context, req *v1.ForgotResetReq) (res *v
 	}
 	ctx = ScopedTenantCtx(ctx, tenant)
 
-	// 失败锁定检查前置 (窗口内超限): 不存在的账号同样走失败计数与锁定,
-	// 否则"第 6 次错误码是否变为失败过多"即构成账号枚举 oracle
-	if n, rerr := g.Redis().GroupString().Get(ctx, consts.PwdResetFailPrefix+fmt.Sprint(tenant.Id)+":"+account); rerr == nil && n != nil && !n.IsNil() && n.Int64() >= consts.PwdResetFailMax {
+	// 失败锁定 (窗口内超限): 不存在的账号同样走失败计数与锁定,
+	// 否则"第 6 次错误码是否变为失败过多"即构成账号枚举 oracle;
+	// 额度原子预占 (attemptx), 并发请求无法共享同一份额度
+	failKey := consts.PwdResetFailPrefix + fmt.Sprint(tenant.Id) + ":" + account
+	attempt, aerr := attemptx.Acquire(ctx, failKey, consts.LoginFailWindowSec)
+	if aerr != nil {
+		return nil, xerror.Wrap(xerror.CodeBusinessError, aerr, "重置频控异常")
+	}
+	if attempt > consts.PwdResetFailMax {
 		return nil, xerror.New(xerror.CodeBusinessError, "失败次数过多, 请 15 分钟后再试")
 	}
 
 	fail := func(msg string) error {
-		key := consts.PwdResetFailPrefix + fmt.Sprint(tenant.Id) + ":" + account
-		n, _ := g.Redis().GroupString().Incr(ctx, key)
-		if n == 1 {
-			_, _ = g.Redis().GroupGeneric().Expire(ctx, key, consts.LoginFailWindowSec)
-		}
+		// 额度已在入口预占消耗, 此处仅记日志
 		service.LoginLog().Record(ctx, model.LoginLogEntry{
 			TenantId: tenant.Id, Username: account,
 			Status: consts.LoginLogStatusFail, Message: "找回密码重置失败: " + msg,
@@ -172,6 +175,7 @@ func (s *sAuth) ForgotReset(ctx context.Context, req *v1.ForgotResetReq) (res *v
 	// 新密码: 登录同款一次性 RSA 解密 + 长度/策略校验
 	plain, derr := decryptPassword(ctx, req.KeyId, req.Password)
 	if derr != nil {
+		attemptx.Refund(ctx, failKey) // 解密失败属协议层错误, 不计入失败次数
 		return nil, derr
 	}
 	if l := len([]rune(plain)); l < 6 || l > 32 {

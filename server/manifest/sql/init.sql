@@ -1042,7 +1042,7 @@ DROP TABLE IF EXISTS `sys_user_totp`;
 CREATE TABLE IF NOT EXISTS `sys_user_totp` (
   `id`         BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键ID',
   `user_id`    BIGINT UNSIGNED NOT NULL                COMMENT '用户ID(唯一)',
-  `secret`     VARCHAR(64)  NOT NULL                   COMMENT 'TOTP 密钥(Base32)',
+  `secret`     VARCHAR(128) NOT NULL                   COMMENT 'TOTP 密钥(v1: 前缀=AES-GCM 密文(security.totpMasterKey), 无前缀=历史明文, 校验通过后自动迁移为密文)',
   `enabled`    TINYINT      NOT NULL DEFAULT 0         COMMENT '状态:0=待验证(已生成未绑定),1=已启用',
   `last_step`  BIGINT       NOT NULL DEFAULT 0         COMMENT '最近已消费的时间步(Unix/30, 防验证码重放)',
   `created_at` DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',

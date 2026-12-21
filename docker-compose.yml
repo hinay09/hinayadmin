@@ -62,6 +62,8 @@ services:
       # Redis 密码: 内置模式与 redis 容器的 requirepass 同源; 外部模式填外部 Redis 的密码, 留空 = 无密码
       REDIS_PASSWORD: ${REDIS_PASSWORD:-}
       JWT_SECRET: ${JWT_SECRET:?请在 .env 中设置 JWT_SECRET (openssl rand -hex 32)}
+      # TOTP 密钥落库加密主密钥: 留空 = 拒绝新绑定两步验证 (生成: openssl rand -base64 32)
+      TOTP_MASTER_KEY: ${TOTP_MASTER_KEY:-}
       # 演示模式: true 时全局禁止修改/重置密码 (演示环境部署时在 .env 中开启)
       DEMO_MODE: ${DEMO_MODE:-false}
       GF_GCFG_FILE: config.docker.yaml

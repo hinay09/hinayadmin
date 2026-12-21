@@ -5,6 +5,10 @@
 //
 // 防重放: 每次校验命中后把 last_step 推进到命中的时间步 (Unix 秒/30),
 // 后续校验要求 step 严格大于 last_step, 同一动态码因此不可二次使用。
+//
+// 密钥落库: 配置 security.totpMasterKey 后 AES-256-GCM 加密存储 (v1: 前缀密文),
+// 历史明文行在校验通过后惰性迁移为密文; 未配置主密钥时拒绝新绑定 (fail-close),
+// 见 secretcrypt.go。
 package twofactor
 
 import (
@@ -27,6 +31,7 @@ import (
 	"hinay.cn/admin/internal/model"
 	"hinay.cn/admin/internal/model/entity"
 	"hinay.cn/admin/internal/service"
+	"hinay.cn/admin/utility/attemptx"
 	"hinay.cn/admin/utility/contextx"
 	"hinay.cn/admin/utility/demox"
 	"hinay.cn/admin/utility/xerror"
@@ -182,11 +187,18 @@ func (s *sTwoFactor) Setup(ctx context.Context, req *v1.TotpSetupReq) (res *v1.T
 		return nil, xerror.Wrap(xerror.CodeBusinessError, gerr, "生成两步验证密钥失败")
 	}
 
+	// 密钥加密落库: 未配置 security.totpMasterKey 时报错 (fail-close),
+	// 宁可拒绝新绑定也不让新密钥继续明文落库
+	sealed, serr := sealSecret(ctx, key.Secret())
+	if serr != nil {
+		return nil, serr
+	}
+
 	// upsert: 首次绑定插入, 未完成的旧密钥直接覆盖
 	_, err = dao.SysUserTotp.Ctx(ctx).
 		Data(g.Map{
 			"user_id": cur.UserId,
-			"secret":  key.Secret(),
+			"secret":  sealed,
 			"enabled": 0,
 		}).
 		Save()
@@ -219,7 +231,11 @@ func (s *sTwoFactor) Enable(ctx context.Context, req *v1.TotpEnableReq) (res *v1
 	if row.Enabled == 1 {
 		return nil, xerror.New(xerror.CodeBusinessError, "两步验证已开启")
 	}
-	step, ok := matchCode(row.Secret, c, time.Now(), row.LastStep)
+	secret, encrypted, oerr := openSecret(ctx, row.Secret)
+	if oerr != nil {
+		return nil, oerr
+	}
+	step, ok := matchCode(secret, c, time.Now(), row.LastStep)
 	if !ok {
 		return nil, xerror.New(xerror.CodeTotpInvalid)
 	}
@@ -230,6 +246,7 @@ func (s *sTwoFactor) Enable(ctx context.Context, req *v1.TotpEnableReq) (res *v1
 		Update(); uerr != nil {
 		return nil, xerror.Wrap(xerror.CodeBusinessError, uerr, "绑定两步验证失败")
 	}
+	migrateIfPlain(ctx, cur.UserId, encrypted, secret)
 	return &v1.TotpEnableRes{}, nil
 }
 
@@ -253,20 +270,25 @@ func (s *sTwoFactor) Disable(ctx context.Context, req *v1.TotpDisableReq) (res *
 	if row == nil || row.Enabled != 1 {
 		return nil, xerror.New(xerror.CodeBusinessError, "两步验证未开启")
 	}
-	// 锁定检查: 失败计数超限直接拒绝 (防被盗会话持续爆破 6 位码)
-	if n, rerr := g.Redis().GroupString().Get(ctx, consts.SecOpFailPrefix+"totp-disable:"+fmt.Sprint(cur.UserId)); rerr == nil && n != nil && !n.IsNil() && n.Int64() >= consts.SecOpFailMax {
+	// 锁定检查: 失败计数超限直接拒绝 (防被盗会话持续爆破 6 位码);
+	// 额度原子预占 (attemptx), 并发请求无法共享同一份额度
+	failKey := consts.SecOpFailPrefix + "totp-disable:" + fmt.Sprint(cur.UserId)
+	attempt, aerr := attemptx.Acquire(ctx, failKey, consts.LoginFailWindowSec)
+	if aerr == nil && attempt > consts.SecOpFailMax {
 		return nil, xerror.New(xerror.CodeBusinessError, "失败次数过多, 请 15 分钟后再试")
 	}
-	if _, ok := matchCode(row.Secret, c, time.Now(), row.LastStep); !ok {
+	secret, _, oerr := openSecret(ctx, row.Secret)
+	if oerr != nil {
+		attemptx.Refund(ctx, failKey) // 加密配置异常非用户试错, 归还额度
+		return nil, oerr
+	}
+	if _, ok := matchCode(secret, c, time.Now(), row.LastStep); !ok {
 		// 失败按用户计数限流: 无锁定的 6 位码校验会被被盗会话在线爆破
-		// (窗口内 3 个有效码 / 10^6 空间, 纯速率限制不足以挡住)
-		failKey := consts.SecOpFailPrefix + "totp-disable:" + fmt.Sprint(cur.UserId)
-		if n, ferr := g.Redis().GroupString().Incr(ctx, failKey); ferr == nil && n == 1 {
-			_, _ = g.Redis().GroupGeneric().Expire(ctx, failKey, consts.LoginFailWindowSec)
-		}
+		// (窗口内 3 个有效码 / 10^6 空间, 纯速率限制不足以挡住);
+		// 额度已预占消耗, 即本次记账
 		return nil, xerror.New(xerror.CodeTotpInvalid)
 	}
-	_, _ = g.Redis().GroupGeneric().Del(ctx, consts.SecOpFailPrefix+"totp-disable:"+fmt.Sprint(cur.UserId))
+	_, _ = g.Redis().GroupGeneric().Del(ctx, failKey)
 	if _, derr := dao.SysUserTotp.Ctx(ctx).Unscoped().
 		Where("user_id", cur.UserId).
 		Delete(); derr != nil {
@@ -289,7 +311,12 @@ func (s *sTwoFactor) VerifyLogin(ctx context.Context, userId uint64, code string
 		// 绑定记录在两步之间被解绑: 按验证码错误处理, 不泄露绑定状态
 		return xerror.New(xerror.CodeTotpInvalid)
 	}
-	step, ok := matchCode(row.Secret, c, time.Now(), row.LastStep)
+	secret, encrypted, oerr := openSecret(ctx, row.Secret)
+	if oerr != nil {
+		// 密钥缺失/密文损坏属服务端配置事故: 不并入"验证码错误", 直接暴露为配置异常
+		return oerr
+	}
+	step, ok := matchCode(secret, c, time.Now(), row.LastStep)
 	if !ok {
 		return xerror.New(xerror.CodeTotpInvalid)
 	}
@@ -297,5 +324,6 @@ func (s *sTwoFactor) VerifyLogin(ctx context.Context, userId uint64, code string
 		// 并发重放: 同一码已在另一请求中被消费
 		return xerror.New(xerror.CodeTotpInvalid)
 	}
+	migrateIfPlain(ctx, userId, encrypted, secret)
 	return nil
 }

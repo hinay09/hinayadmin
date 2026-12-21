@@ -23,8 +23,10 @@ import (
 	"hinay.cn/admin/internal/pwdpolicy"
 	"hinay.cn/admin/internal/service"
 	"hinay.cn/admin/internal/storage"
+	"hinay.cn/admin/utility/attemptx"
 	"hinay.cn/admin/utility/contextx"
 	"hinay.cn/admin/utility/demox"
+	"hinay.cn/admin/utility/ipx"
 	"hinay.cn/admin/utility/jwtx"
 	"hinay.cn/admin/utility/mimeutil"
 	"hinay.cn/admin/utility/password"
@@ -141,12 +143,19 @@ func findLoginUser(ctx context.Context, account string) (*model.SysUser, error) 
 
 // Login 账号密码登录 (账号支持用户名或手机号)。
 // 密码为前端用一次性公钥加密的 RSA 密文, 服务端解密后再走 bcrypt 校验。
-// 带 IP+账号 双维度失败计数防暴力破解: 窗口内失败超过 consts.LoginFailMax 次后临时锁定。
+// 带 IP+账号 双维度失败计数防暴力破解: 额度经 attemptx.Acquire 原子预占
+// (计数即资格, 并发请求各自消耗序号, 消除"先查后加"的 TOCTOU 竞态),
+// 窗口内失败超过 consts.LoginFailMax 次后临时锁定; 非试错的前置拒绝
+// (验证码/租户/解密失败) 经 Refund 归还额度, 不消耗真实用户的试错预算。
 func (s *sAuth) Login(ctx context.Context, req *v1.LoginReq) (res *v1.LoginRes, err error) {
 	failKey := consts.LoginFailPrefix + clientIp(ctx) + ":" + accountDim(req.Username)
 	ip, ua := clientIp(ctx), requestUserAgent(ctx)
-	// 锁定检查: 窗口内失败次数已达上限
-	if n, rerr := g.Redis().GroupString().Get(ctx, failKey); rerr == nil && n != nil && !n.IsNil() && n.Int64() >= consts.LoginFailMax {
+	// 原子预占尝试额度: 超限即拒绝 (并发请求无法再共享同一份额度)
+	attempt, aerr := attemptx.Acquire(ctx, failKey, consts.LoginFailWindowSec)
+	if aerr != nil {
+		return nil, xerror.Wrap(xerror.CodeBusinessError, aerr, "登录频控异常")
+	}
+	if attempt > consts.LoginFailMax {
 		service.LoginLog().Record(ctx, model.LoginLogEntry{
 			TenantId: consts.TenantPlatformId,
 			Username: req.Username, Status: consts.LoginLogStatusFail,
@@ -160,6 +169,7 @@ func (s *sAuth) Login(ctx context.Context, req *v1.LoginReq) (res *v1.LoginRes, 
 	// 机器人请求在此即被拦下; 验证码错误不计入登录失败计数 —— 该计数面向"真人多次试错",
 	// 被脚本刷错验证码不应把真实用户锁在门外 (审计仍由 OperationLog 中间件记录)。
 	if captchaEnabled(ctx) && !verifyCaptcha(req.CaptchaId, req.CaptchaCode) {
+		attemptx.Refund(ctx, failKey) // 验证码错误非密码试错, 归还预占额度
 		return nil, xerror.New(xerror.CodeCaptchaInvalid)
 	}
 
@@ -168,6 +178,7 @@ func (s *sAuth) Login(ctx context.Context, req *v1.LoginReq) (res *v1.LoginRes, 
 	// 无效租户码的失败日志归属平台租户 1, detail 记尝试的 code 供爆破排查聚合。
 	tenant, terr := ResolveTenantForLogin(ctx, req.TenantCode)
 	if terr != nil {
+		attemptx.Refund(ctx, failKey) // 租户拦截非密码试错, 归还额度
 		service.LoginLog().Record(ctx, model.LoginLogEntry{
 			TenantId: consts.TenantPlatformId, Username: req.Username, Status: consts.LoginLogStatusFail,
 			Message: "登录入口拦截: " + terr.Error() + " (code: " + strings.TrimSpace(req.TenantCode) + ")",
@@ -179,15 +190,18 @@ func (s *sAuth) Login(ctx context.Context, req *v1.LoginReq) (res *v1.LoginRes, 
 
 	plainPassword, derr := decryptPassword(ctx, req.KeyId, req.Password)
 	if derr != nil {
+		attemptx.Refund(ctx, failKey) // 解密失败属协议层错误, 不计入失败次数
 		return nil, derr
 	}
 	if len(plainPassword) < 6 || len(plainPassword) > 32 {
+		attemptx.Refund(ctx, failKey)
 		return nil, xerror.New(xerror.CodeParamInvalid, "密码长度 6-32")
 	}
 
 	// 账号匹配: 用户名优先, 其次手机号 (匹配规则与一号多户的处理见 findLoginUser)
 	u, uerr := findLoginUser(ctx, req.Username)
 	if uerr != nil {
+		attemptx.Refund(ctx, failKey) // 账号歧义未发生密码校验, 归还额度
 		// 一号多户等账号歧义: 密码尚未校验, 不计入失败锁定, 仅记登录日志
 		service.LoginLog().Record(ctx, model.LoginLogEntry{
 			TenantId: tenant.Id,
@@ -198,8 +212,8 @@ func (s *sAuth) Login(ctx context.Context, req *v1.LoginReq) (res *v1.LoginRes, 
 	}
 	if u == nil {
 		// 与"密码错误"走相同 bcrypt 计算与错误码, 抹平时间差与提示差异, 防用户名枚举
+		// (额度已在入口预占消耗, 与密码错误同口径计数)
 		password.Verify(dummyBcryptHash, plainPassword)
-		recordLoginFailure(ctx, failKey)
 		service.LoginLog().Record(ctx, model.LoginLogEntry{
 			TenantId: tenant.Id,
 			Username: req.Username, Status: consts.LoginLogStatusFail,
@@ -207,8 +221,14 @@ func (s *sAuth) Login(ctx context.Context, req *v1.LoginReq) (res *v1.LoginRes, 
 		})
 		return nil, xerror.New(xerror.CodePasswordWrong)
 	}
-	// 账号级锁定检查 (解析出账号后): 命中即拒绝, 与 IP+账号 维度并行生效
-	if n, rerr := g.Redis().GroupString().Get(ctx, loginUserFailKey(tenant.Id, u.Id)); rerr == nil && n != nil && !n.IsNil() && n.Int64() >= consts.LoginFailMax {
+	// 账号级锁定 (解析出账号后): 同样原子预占, 与 IP+账号 维度并行生效,
+	// 防分布式换 IP / 用户名与手机号双入口绕过单键锁定, 同一账号全局共享失败额度
+	userFailKey := loginUserFailKey(tenant.Id, u.Id)
+	userAttempt, uaerr := attemptx.Acquire(ctx, userFailKey, consts.LoginFailWindowSec)
+	if uaerr != nil {
+		return nil, xerror.Wrap(xerror.CodeBusinessError, uaerr, "登录频控异常")
+	}
+	if userAttempt > consts.LoginFailMax {
 		service.LoginLog().Record(ctx, model.LoginLogEntry{
 			TenantId: tenant.Id,
 			UserId:   u.Id, Username: u.Username, Status: consts.LoginLogStatusFail,
@@ -220,10 +240,7 @@ func (s *sAuth) Login(ctx context.Context, req *v1.LoginReq) (res *v1.LoginRes, 
 	pwdOK := password.Verify(u.Password, plainPassword)
 	if !pwdOK {
 		// 密码错误 (含禁用账号): 统一错误码与 bcrypt 耗时, 防账号枚举
-		recordLoginFailure(ctx, failKey)
-		// 账号级失败计数 (与 IP+账号 维度并行): 防分布式换 IP / 用户名与手机号
-		// 双入口绕过单键锁定, 同一账号全局共享失败额度
-		recordLoginFailure(ctx, loginUserFailKey(tenant.Id, u.Id))
+		// (双维度额度均已预占消耗, 即本次记账)
 		service.LoginLog().Record(ctx, model.LoginLogEntry{
 			TenantId: tenant.Id,
 			UserId:   u.Id, Username: u.Username, Status: consts.LoginLogStatusFail,
@@ -232,7 +249,10 @@ func (s *sAuth) Login(ctx context.Context, req *v1.LoginReq) (res *v1.LoginRes, 
 		return nil, xerror.New(xerror.CodePasswordWrong)
 	}
 	if u.Status != consts.StatusEnabled {
-		// 密码正确但账号已禁用: 通过 bcrypt 校验后才返回区分错误码
+		// 密码正确但账号已禁用: 通过 bcrypt 校验后才返回区分错误码;
+		// 密码既已验证正确, 本次不算试错, 归还双维度预占额度
+		attemptx.Refund(ctx, failKey)
+		attemptx.Refund(ctx, userFailKey)
 		service.LoginLog().Record(ctx, model.LoginLogEntry{
 			TenantId: tenant.Id,
 			UserId:   u.Id, Username: u.Username, Status: consts.LoginLogStatusFail,
@@ -242,7 +262,7 @@ func (s *sAuth) Login(ctx context.Context, req *v1.LoginReq) (res *v1.LoginRes, 
 	}
 
 	// 登录成功, 清除失败计数
-	_, _ = g.Redis().GroupGeneric().Del(ctx, failKey, loginUserFailKey(tenant.Id, u.Id))
+	_, _ = g.Redis().GroupGeneric().Del(ctx, failKey, userFailKey)
 
 	// 两步验证: 密码通过后不直接签发 token, 而是签发一次性票据,
 	// 前端转入动态码输入步骤, 由 TotpLogin 完成第二步。
@@ -294,8 +314,9 @@ func (s *sAuth) TotpLogin(ctx context.Context, req *v1.TotpLoginReq) (res *v1.To
 		_ = g.Redis().GroupString().SetEX(ctx, ticketKey, userId, consts.TotpTicketTTLSec)
 	}
 
-	// 失败计数 (与票据同生命周期): 动态码错误达到上限即作废票据, 防在线爆破 6 位码空间
-	if n, _ := g.Redis().GroupString().Get(ctx, failKey); n != nil && !n.IsNil() && n.Int64() >= consts.TotpTicketFailMax {
+	// 失败计数 (与票据同生命周期): 额度原子预占, 动态码错误达到上限即作废票据,
+	// 防并发请求共享同一份额度在线爆破 6 位码空间
+	if n, ferr := attemptx.Acquire(ctx, failKey, consts.TotpTicketTTLSec); ferr == nil && n > consts.TotpTicketFailMax {
 		_, _ = g.Redis().GroupGeneric().Del(ctx, failKey)
 		service.LoginLog().Record(ctx, model.LoginLogEntry{
 			TenantId: consts.TenantPlatformId,
@@ -305,9 +326,10 @@ func (s *sAuth) TotpLogin(ctx context.Context, req *v1.TotpLoginReq) (res *v1.To
 		return nil, xerror.New(xerror.CodeTotpTicketInvalid, "动态码错误次数过多, 请重新登录")
 	}
 
-	// 账号级失败计数: 票据可反复重签, 仅按票据计数可被无限换票绕过
+	// 账号级失败计数: 票据可反复重签, 仅按票据计数可被无限换票绕过;
+	// 同样原子预占, 并发换票无法共享账号级额度
 	userFailKey := consts.TotpUserFailPrefix + fmt.Sprint(userId)
-	if n, _ := g.Redis().GroupString().Get(ctx, userFailKey); n != nil && !n.IsNil() && n.Int64() >= consts.TotpUserFailMax {
+	if n, ferr := attemptx.Acquire(ctx, userFailKey, consts.LoginFailWindowSec); ferr == nil && n > consts.TotpUserFailMax {
 		_, _ = g.Redis().GroupGeneric().Del(ctx, failKey)
 		service.LoginLog().Record(ctx, model.LoginLogEntry{
 			TenantId: consts.TenantPlatformId,
@@ -319,13 +341,7 @@ func (s *sAuth) TotpLogin(ctx context.Context, req *v1.TotpLoginReq) (res *v1.To
 
 	// 动态码校验 (含防重放, 见 logic/twofactor)
 	if verr := service.TwoFactor().VerifyLogin(ctx, userId, req.Code); verr != nil {
-		// 仅失败计入 (成功不占额度)
-		if n, ferr := g.Redis().GroupString().Incr(ctx, failKey); ferr == nil && n == 1 {
-			_, _ = g.Redis().GroupGeneric().Expire(ctx, failKey, consts.TotpTicketTTLSec)
-		}
-		if n, ferr := g.Redis().GroupString().Incr(ctx, userFailKey); ferr == nil && n == 1 {
-			_, _ = g.Redis().GroupGeneric().Expire(ctx, userFailKey, consts.LoginFailWindowSec)
-		}
+		// 失败额度已在上方预占消耗 (成功路径在下方清除计数)
 		restoreTicket()
 		service.LoginLog().Record(ctx, model.LoginLogEntry{
 			TenantId: consts.TenantPlatformId,
@@ -457,12 +473,9 @@ func accountDim(account string) string {
 	return strings.ToLower(strings.TrimSpace(account))
 }
 
-// clientIp 从请求上下文提取客户端 IP。
+// clientIp 从请求上下文提取客户端 IP (经可信代理判定, 伪造 XFF 无效, 见 utility/ipx)。
 func clientIp(ctx context.Context) string {
-	if r := g.RequestFromCtx(ctx); r != nil {
-		return r.GetClientIp()
-	}
-	return "unknown"
+	return ipx.FromContext(ctx)
 }
 
 // requestUserAgent 从请求上下文提取 User-Agent。
@@ -477,17 +490,6 @@ func requestUserAgent(ctx context.Context) string {
 // 防分布式换 IP 爆破与用户名/手机号双入口重复计数。
 func loginUserFailKey(tenantId, userId uint64) string {
 	return consts.LoginFailUserPrefix + fmt.Sprint(tenantId) + ":" + fmt.Sprint(userId)
-}
-
-// recordLoginFailure 累计一次登录失败; 首次失败时设置统计窗口 TTL。
-func recordLoginFailure(ctx context.Context, failKey string) {
-	n, err := g.Redis().GroupString().Incr(ctx, failKey)
-	if err != nil {
-		return
-	}
-	if n == 1 {
-		_, _ = g.Redis().GroupGeneric().Expire(ctx, failKey, consts.LoginFailWindowSec)
-	}
 }
 
 // blacklistToken 将 token 原子写入黑名单, TTL 覆盖 token 剩余生命周期。

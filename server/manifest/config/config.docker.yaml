@@ -74,6 +74,15 @@ jwt:
   issuer:     "hinay-admin"
   header:     "Authorization"
 
+# 安全杂项
+security:
+  # TOTP 密钥落库加密主密钥 (base64 编码 32 字节, 由环境变量 TOTP_MASTER_KEY 注入;
+  # 留空 = 拒绝新绑定两步验证; 密钥丢失 = 已绑定用户两步验证全部失效, 请妥善保管)
+  totpMasterKey: "${TOTP_MASTER_KEY}"
+  # 可信代理 CIDR 列表: 留空 = 内置非公网网段 (覆盖 docker 网络与容器层 nginx);
+  # 公网 LB 前置时须显式追加其出口段, 否则按 IP 的频控将作用于 LB 出口 IP
+  trustedProxies: []
+
 casbin:
   enable: true
   model: |

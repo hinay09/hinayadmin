@@ -74,6 +74,19 @@ jwt:
   issuer:     "hinay-admin"
   header:     "Authorization"
 
+# 安全杂项 (修改需重启)
+security:
+  # TOTP 两步验证密钥落库加密主密钥 (AES-256-GCM): base64 编码的 32 字节
+  # (生成: openssl rand -base64 32)。配置后 sys_user_totp.secret 以 v1: 前缀
+  # 密文存储, 历史明文行校验通过后自动迁移; 留空 = 拒绝新绑定 (fail-close)。
+  # ⚠️ 密钥丢失 = 所有已绑定用户的两步验证永久失效, 与 jwt.secret 同级保管。
+  totpMasterKey: ""
+  # 可信代理 CIDR 列表: 仅当直连对端命中时才采信 X-Forwarded-For / X-Real-IP,
+  # 否则一律以对端 IP 为准 (防伪造 XFF 绕过按 IP 的限流与登录失败锁定)。
+  # 留空 = 内置非公网网段 (环回/私网/CGNAT/链路本地, 覆盖 docker 与内网反代);
+  # 显式配置后整体替代默认值 —— 公网 LB 前置时须追加其出口段。
+  trustedProxies: []
+
 # Casbin 配置(策略表名固定 casbin_rule)
 casbin:
   enable: true
