@@ -36,6 +36,8 @@ var knownWeakSecrets = map[string]struct{}{
 	"hinay-admin-secret":            {},
 	"hinay-admin-please-change-me":  {},
 	"CHANGE-ME-openssl-rand-hex-32": {},
+	// install 模板占位符未替换 (手工复制 config.yaml.default 未改密钥)
+	"${INSTALL_JWT_SECRET}": {},
 }
 
 // loadConfig 加载并校验 JWT 配置。

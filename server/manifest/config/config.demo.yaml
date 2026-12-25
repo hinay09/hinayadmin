@@ -1,0 +1,108 @@
+# https://goframe.org/docs/web/server-config-file-template
+# 零依赖演示配置模板: SQLite + 内嵌 Redis, 客户拿到 bindata 二进制即可直接运行,
+# 无需安装 MySQL/Redis (首次启动自动建库, 见 internal/dbinit 与 internal/emredis)。
+# ⚠️ 仅供演示/试用: SQLite 面向单机, 内嵌 Redis 数据不落盘 (重启即失);
+#    生产部署请用 ./main install --db-type=mysql 生成 MySQL 配置 (模板 config.yaml.default)。
+server:
+  address:     ":8000"
+  # openapi/swagger 仅建议开发环境开启; 生产环境必须注释掉以下两行, 避免接口清单对外泄露
+  openapiPath: "/api.json"
+  swaggerPath: "/swagger"
+  dumpRouterMap: false
+  accessLogEnabled: true
+  errorLogEnabled: true
+  readTimeout: 30s
+  idleTimeout: 60s
+  maxHeaderBytes: 16kb
+  clientMaxBodySize: 22m
+  formParsingMemory: 1m
+
+# https://goframe.org/docs/core/glog-config
+logger:
+  level : "all"
+  stdout: true
+  ctxKeys: ["RequestId", "ctxTenant"]
+
+# SQLite (glebarez, 纯 Go): name 为库文件路径 (相对工作目录),
+# extra 生成 PRAGMA —— WAL + busy_timeout 是 Web 并发场景的推荐组合。
+database:
+  default:
+    type:  "sqlite"
+    name:  "${INSTALL_DB_FILE}"
+    extra: "busy_timeout=5000&journal_mode=WAL"
+    debug: false
+
+# 内嵌 Redis (miniredis): true = 进程内内存 Redis, 无需外部服务。
+# 关闭后使用下方 redis.default 指向真实 Redis。
+redis:
+  embed: ${INSTALL_REDIS_EMBED}
+  default:
+    address: "127.0.0.1:6379"
+    db:      0
+
+# CORS 跨域来源白名单(显式枚举, 不支持 *; 认证走 Authorization 头, 不启用 Cookie 凭据)
+# 单二进制部署前后端同源, 通常无需配置
+cors:
+  allowOrigins: []
+
+# 全局限流 (按客户端 IP 的令牌桶, 单实例内存态; 修改需重启)
+ratelimit:
+  enable: true
+  rate: 100     # 每秒允许请求数(令牌补充速率)
+  burst: 200    # 突发上限(桶容量)
+
+# 认证前请求守卫 (修改需重启)
+securityGuard:
+  enable: true
+  maxUrlBytes: 8192
+  maxBodyBytes: 2097152
+  uploadMaxBodyBytes: 23068672
+
+# 网页版代码生成: 默认关闭
+gencode:
+  enable: false
+
+# JWT 配置
+jwt:
+  secret:     "${INSTALL_JWT_SECRET}"   # install 自动替换为随机值; 过短/占位符时服务拒绝启动
+  expireSec:  86400      # token 过期时间(秒) 24h
+  issuer:     "hinay-admin"
+  header:     "Authorization"
+
+# 安全杂项 (修改需重启)
+security:
+  # TOTP 两步验证密钥落库加密主密钥 (AES-256-GCM): base64 编码的 32 字节
+  totpMasterKey: "${INSTALL_TOTP_MASTER_KEY}"
+  trustedProxies: []
+
+# Casbin 配置(策略表名固定 casbin_rule)
+casbin:
+  enable: true
+  model: |
+    [request_definition]
+    r = sub, dom, obj, act
+
+    [policy_definition]
+    p = sub, dom, obj, act
+
+    [role_definition]
+    g = _, _, _
+
+    [policy_effect]
+    e = some(where (p.eft == allow))
+
+    [matchers]
+    m = g(r.sub, p.sub, r.dom) && r.dom == p.dom && (keyMatch2(r.obj, p.obj) || keyMatch3(r.obj, p.obj)) && (r.act == p.act || p.act == "*")
+
+# 全量 API 访问日志 (接口日志, 修改需重启)
+accessLog:
+  enable: true
+  slowMs: 1000
+
+# 演示环境开关: 单二进制演示建议保持 false (由部署者自行决定)
+demo:
+  enable: false
+
+# 多租户开关: 默认关闭
+multiTenant:
+  enable: false

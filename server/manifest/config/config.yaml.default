@@ -1,8 +1,10 @@
 # https://goframe.org/docs/web/server-config-file-template
-# 复制为 config.yaml 后, 必须完成以下两件事:
-#   1. 执行 `openssl rand -hex 32` 生成随机 JWT 密钥并填入 jwt.secret
+# 本文件是 install 命令的模板: 推荐执行 `./main install` 按参数生成
+# config.yaml (自动替换全部 ${INSTALL_*} 占位符并生成随机密钥), 详见 README「单二进制部署」。
+# 也可手工复制为 config.yaml 后自行替换:
+#   1. 替换全部 ${INSTALL_*} 占位符 —— jwt.secret 至少 32 位随机串
 #      (secret 缺失/过短/为占位符时服务会拒绝启动, 防止带公开弱密钥部署)
-#   2. 修改数据库与 Redis 连接信息
+#   2. 核对数据库与 Redis 连接信息
 server:
   address:     ":8000"
   # openapi/swagger 仅建议开发环境开启; 生产环境必须注释掉以下两行, 避免接口清单对外泄露
@@ -27,18 +29,20 @@ logger:
 database:
   default:
     type:    "mysql"
-    host:    "127.0.0.1"
-    port:    "3306"
-    user:    "root"
-    pass:    "root"
-    name:    "hinay_admin"
+    host:    "${INSTALL_DB_HOST}"
+    port:    "${INSTALL_DB_PORT}"
+    user:    "${INSTALL_DB_USER}"
+    pass:    "${INSTALL_DB_PASS}"
+    name:    "${INSTALL_DB_NAME}"
     charset: "utf8mb4"
     debug:   false    # 生产环境保持 false, 避免含敏感参数的 SQL 进入日志
 
 # https://goframe.org/docs/core/gredis-config
+# embed: true = 进程内内嵌 Redis (miniredis, 仅供演示, 数据不落盘), 见 internal/emredis
 redis:
+  embed: ${INSTALL_REDIS_EMBED}
   default:
-    address: "127.0.0.1:6379"
+    address: "${INSTALL_REDIS_ADDR}"
     db:      0
 
 # CORS 跨域来源白名单(显式枚举, 不支持 *; 认证走 Authorization 头, 不启用 Cookie 凭据)
@@ -69,7 +73,7 @@ gencode:
 
 # JWT 配置
 jwt:
-  secret:     "CHANGE-ME-openssl-rand-hex-32"   # 占位符, 必须替换, 否则服务拒绝启动
+  secret:     "${INSTALL_JWT_SECRET}"   # 占位符, install 自动替换为随机值; 手工部署须自行替换, 否则服务拒绝启动
   expireSec:  86400      # token 过期时间(秒) 24h
   issuer:     "hinay-admin"
   header:     "Authorization"
@@ -80,7 +84,7 @@ security:
   # (生成: openssl rand -base64 32)。配置后 sys_user_totp.secret 以 v1: 前缀
   # 密文存储, 历史明文行校验通过后自动迁移; 留空 = 拒绝新绑定 (fail-close)。
   # ⚠️ 密钥丢失 = 所有已绑定用户的两步验证永久失效, 与 jwt.secret 同级保管。
-  totpMasterKey: ""
+  totpMasterKey: "${INSTALL_TOTP_MASTER_KEY}"
   # 可信代理 CIDR 列表: 仅当直连对端命中时才采信 X-Forwarded-For / X-Real-IP,
   # 否则一律以对端 IP 为准 (防伪造 XFF 绕过按 IP 的限流与登录失败锁定)。
   # 留空 = 内置非公网网段 (环回/私网/CGNAT/链路本地, 覆盖 docker 与内网反代);
