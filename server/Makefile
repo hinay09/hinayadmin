@@ -35,6 +35,64 @@ initdb:
 vet:
 	@go vet ./...
 
+# MySQL 基线 -> 目标方言基线转换 (tools/sqlconv; init.sql 变更后须重跑并提交产物)
+# 用法: make gen-sql DIALECT=pgsql   (可选: sqlite|pgsql|mssql|oracle|dm)
+# sqlite 产物经临时库回放实测; 其余方言按公开语法文档实现, 未经真实实例回放, 见产物头注释。
+DIALECT ?= sqlite
+.PHONY: gen-sql
+gen-sql:
+	@go run ./tools/sqlconv -dialect $(DIALECT)
+
+# 快捷别名: 重新生成 sqlite 基线 (bindata 演示依赖; make dist 会自动重跑)
+.PHONY: gen-sqlite-sql
+gen-sqlite-sql:
+	@go run ./tools/sqlconv -dialect sqlite
+
+# 单二进制安装包: 前端 SPA 静态构建 -> SQLite 基线转换 -> 资源拷贝 -> bindata 嵌入编译
+# 产物 server/hinay-admin 自带前端/配置模板/SQLite 基线, 部署机执行 ./hinay-admin 即可运行
+# (首启动自动生成零依赖配置: SQLite + 内嵌 Redis + 自动建库; ./hinay-admin install 可带参生成)
+.PHONY: dist
+dist:
+	@echo ">> 前端 SPA 构建 (web_src/.output/public)"
+	@cd ../web_src && yarn build:spa
+	@go run ./tools/sqlconv -dialect sqlite
+	@bash tools/dist-assets.sh
+	@go build -tags bindata -ldflags="-s -w" -o hinay-admin .
+	@echo ">> 单二进制构建完成: server/hinay-admin (部署: ./hinay-admin 即可, 或先 ./hinay-admin install 定制配置)"
+
+# 交叉编译发布: 同一份 bindata 资源, 产出全平台二进制到 server/dist/
+# (纯 Go 依赖链, CGO_ENABLED=0; 数据库/redis 选型为运行时配置, 见 README「单二进制部署」)
+RELEASE_TARGETS ?= linux/amd64 linux/arm64 windows/amd64 darwin/amd64 darwin/arm64
+.PHONY: release
+release:
+	@echo ">> 前端 SPA 构建 (web_src/.output/public)"
+	@cd ../web_src && yarn build:spa
+	@go run ./tools/sqlconv -dialect sqlite
+	@bash tools/dist-assets.sh
+	@mkdir -p dist
+	@for t in $(RELEASE_TARGETS); do \
+		os=$${t%/*}; arch=$${t#*/}; \
+		out=dist/hinay-admin-$$os-$$arch; \
+		if [ "$$os" = "windows" ]; then out=$$out.exe; fi; \
+		echo ">> 构建 $$out"; \
+		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -tags bindata -ldflags="-s -w" -o $$out . || exit 1; \
+	done
+	@echo ">> 交叉编译完成, 产物在 server/dist/"
+
+# 交叉编译 (前后端分离形态): 仅后端, 不带 bindata —— 前端独立部署
+# (web_src yarn build -> .output 经 Node/Nginx 或 Dockerfile; 驱动同常规构建, 见 main.go)
+.PHONY: release-plain
+release-plain:
+	@mkdir -p dist
+	@for t in $(RELEASE_TARGETS); do \
+		os=$${t%/*}; arch=$${t#*/}; \
+		out=dist/hinay-admin-plain-$$os-$$arch; \
+		if [ "$$os" = "windows" ]; then out=$$out.exe; fi; \
+		echo ">> 构建 $$out"; \
+		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -ldflags="-s -w" -o $$out . || exit 1; \
+	done
+	@echo ">> 交叉编译完成 (前后端分离, 仅后端), 产物在 server/dist/"
+
 .PHONY: tenant-lint
 tenant-lint: ## 多租户工程规约静态检查 (手写DML/Cache/tenant_id条件/外键)
 	@bash tools/tenant-lint.sh
