@@ -1,6 +1,12 @@
 // https://nuxt.com/docs/api/configuration/nuxt-config
+// SPA 静态构建模式 (yarn build:spa → NUXT_BUILD_SPA=true nuxt generate):
+// 关闭 SSR, 产出纯静态站点 (.output/public), 供后端 bindata 构建标签
+// 嵌入 Go 二进制同源托管 (单二进制部署); 默认 SSR+Nitro 构建不受影响。
+const spaMode = process.env.NUXT_BUILD_SPA === 'true'
+
 export default defineNuxtConfig({
   compatibilityDate: '2025-07-15',
+  ssr: !spaMode,
   devtools: { enabled: true },
 
   modules: [
