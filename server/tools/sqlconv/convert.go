@@ -62,7 +62,17 @@ func (c *converter) convertFile(stmts []string) (string, error) {
 		if !keep {
 			continue
 		}
-		if bad := reForbidden.FindString(out); bad != "" {
+		// 残留检查只扫 SQL 行: init.sql 的中文注释常出现 "INSERT IGNORE 幂等" 等
+		// 字样 (如 sys_api 种子段), 注释原样保留是正常行为, 不属于方言残留。
+		var sqlOnly strings.Builder
+		for _, line := range strings.Split(out, "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), "--") {
+				continue
+			}
+			sqlOnly.WriteString(line)
+			sqlOnly.WriteString("\n")
+		}
+		if bad := reForbidden.FindString(sqlOnly.String()); bad != "" {
 			return "", fmt.Errorf("转换结果残留 MySQL 方言标记 %q:\n%.300s", bad, out)
 		}
 		b.WriteString(out)
@@ -260,7 +270,8 @@ func (c *converter) convertInsert(st string) (string, error) {
 		// SELECT 形态自带 WHERE NOT EXISTS 幂等守卫, 只需去掉 IGNORE 与按需剥 DUAL。
 		sel := strings.TrimSuffix(strings.TrimSpace(body), ";")
 		if c.spec.name == "sqlite" || c.spec.name == "pgsql" || c.spec.name == "mssql" {
-			sel = regexp.MustCompile(`(?mi)^FROM DUAL\s*\n?`).ReplaceAllString(sel, "")
+			// FROM DUAL 可能出现在行中 (UNION ALL 多行 SELECT 每行末尾), 不限行首。
+			sel = regexp.MustCompile(`(?i)[ \t]*FROM[ \t]+DUAL\b`).ReplaceAllString(sel, "")
 		}
 		sel = c.spec.requote(sel)
 		return emit(comments, strings.TrimSpace(target+" SELECT "+strings.TrimSpace(sel))+";"), nil

@@ -90,16 +90,31 @@ func fatal(format string, args ...any) {
 }
 
 // splitStatements 按行切分: 语句以行尾 ; 结束; 注释行随语句保留。
+// 行尾 ; 判定须感知引号 —— 种子数据的字符串字面量可跨行且行内可含 ;
+// (如 ai_agent system_prompt), 字符串未闭合时的行尾 ; 不是语句结束。
+// 字符串仅识别两个单引号的双写转义 (本仓库基线无反斜杠转义, values.go 已校验)。
 func splitStatements(text string) []string {
 	var stmts []string
 	var cur strings.Builder
+	inStr := false
 	sc := bufio.NewScanner(strings.NewReader(text))
 	sc.Buffer(make([]byte, 1024*1024), 1024*1024)
 	for sc.Scan() {
 		line := sc.Text()
 		cur.WriteString(line)
 		cur.WriteString("\n")
-		if strings.HasSuffix(strings.TrimRight(line, " \t"), ";") {
+		runes := []rune(line)
+		for i := 0; i < len(runes); i++ {
+			if runes[i] != '\'' {
+				continue
+			}
+			if inStr && i+1 < len(runes) && runes[i+1] == '\'' {
+				i++ // 双写转义, 不切状态
+				continue
+			}
+			inStr = !inStr
+		}
+		if !inStr && strings.HasSuffix(strings.TrimRight(line, " \t"), ";") {
 			stmts = append(stmts, strings.TrimSpace(cur.String()))
 			cur.Reset()
 		}

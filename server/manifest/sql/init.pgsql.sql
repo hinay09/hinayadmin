@@ -1823,6 +1823,7 @@ ON CONFLICT DO NOTHING;
 -- ############################################################
 INSERT INTO "sys_job" ("name","handler","cron_expr","params","status","remark") SELECT '流程超时扫描', 'flow.timeoutScan', '0 */10 * * * *', '', 1,
        '审批任务超时处理: 提醒/自动转办/自动通过 (按审批节点超时配置, 无配置不受影响)'
+
 WHERE NOT EXISTS (SELECT 1 FROM "sys_job" WHERE "handler" = 'flow.timeoutScan' AND "deleted_at" IS NULL);
 
 -- ############################################################
