@@ -29,3 +29,17 @@ dist-ssr
 gui-test-screenshots/
 # Claude Code 本地会话产物 (launch.json/会话状态等, 不入库)
 .claude/
+
+# bindata 单二进制构建产物 (make dist 生成, 见 server/tools/dist-assets.sh)
+/server/internal/packed/webdist/
+/server/internal/packed/config.yaml.default
+/server/internal/packed/config.demo.yaml
+/server/internal/packed/init.sqlite.sql
+/server/internal/packed/init.sql
+/server/hinay-admin
+/server/sqlconv
+/server/dist/
+/server/data/
+# dump 备份产物
+/hinay-dump-*.zip
+/server/hinay-dump-*.zip
