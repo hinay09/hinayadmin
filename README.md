@@ -180,12 +180,16 @@ hinay-admin/
 
 ## 快速开始
 
+> 本节是开发环境指引。生产部署另有两种方式: [Docker Compose 部署](#docker-compose-部署) 与
+> [单二进制部署 (bindata)](#单二进制部署-bindata) (`make dist` / `make release` 打包,
+> 支持零依赖 SQLite 演示形态与 `install`/`dump` 命令)。
+
 ### 1. 准备环境
 
 - Go >= 1.26 (见 `server/go.mod`)
 - Node.js >= 18 (推荐 20)
 - MySQL >= 8.0 (兼容 5.7+)
-- 其他数据库 (可选): PostgreSQL / SQLite / 达梦 DM8 / SQL Server / Oracle / ClickHouse —— 初始化脚本需自行从 `init.sql` 转换, 见下方说明
+- 其他数据库 (可选): PostgreSQL / SQLite / 达梦 DM8 / SQL Server / Oracle / ClickHouse —— 方言基线用 `make gen-sql DIALECT=<方言>` 从 `init.sql` 转换 (仅 sqlite 经回放实测, 详见「单二进制部署」§5)
 - Redis >= 5.0
 
 ### 2. 初始化数据库
@@ -201,11 +205,12 @@ mysql -uroot -p hinay_admin < manifest/sql/init.sql
 
 > [!NOTE]
 > **多数据库支持范围**: 后端经 ormfill 驱动钩子 (审计字段填充 + 租户行级隔离注入) 支持
-> **MySQL / PostgreSQL / SQLite / 达梦 DM8 / SQL Server / Oracle / ClickHouse**。切换方式: `server/main.go` 改为空白导入
-> `ormfill/driver/<pgsql|sqlite|dm|mssql|oracle|clickhouse>` 并同步 `database.default.type`
-> (oracle/clickhouse 的连接驱动由 ormfill/driver 子包代为导入: go-ora / clickhouse-go, 均纯 Go)
-> (配错时启动守卫直接拒绝启动)。但**初始化基线 `init.sql` 仅提供 MySQL 版本** ——
-> 其余数据库需自行转换建表脚本。达梦注意: 业务列/索引名避免含 `index` 字样
+> **MySQL / PostgreSQL / SQLite / 达梦 DM8 / SQL Server / Oracle / ClickHouse**。
+> 方言建库基线用 `make gen-sql DIALECT=<方言>` 从 `init.sql` 自动转换
+> (仅 sqlite 经临时库回放实测, 其余方言未实测, 详见「单二进制部署」§5)。
+> 驱动挂载方式: 常规构建在 `server/main.go` 空白导入对应 `ormfill/driver/<方言>` 子包
+> 并同步 `database.default.type`; bindata 单二进制已挂载全部方言, 改配置即可切换。
+> 达梦注意: 业务列/索引名避免含 `index` 字样
 > (gf 达梦驱动会改写该类标识符), 部署前提与各方言限制详见
 > `server/internal/ormfill/dialect.go` 头注释。
 
@@ -402,6 +407,145 @@ docker compose up -d server
 | `web_src/nginx.host.conf.example` | 真机 (宿主机) 前置 Nginx 模板: 覆盖式 XFF / SSE 长连接 / 可选 swagger 反代 / HTTPS 模板 |
 
 > 生产部署时, 请务必修改 `.env` 中的 `MYSQL_ROOT_PASSWORD` 和 `JWT_SECRET`。
+
+## 前后端分离部署 (常规形态)
+
+不嵌入资源时, 前后端各自独立构建与部署:
+
+**后端** (`server/`):
+
+```bash
+make release-plain          # 交叉编译全平台后端 -> server/dist/hinay-admin-plain-<os>-<arch>
+# 或本机构建: go build -ldflags="-s -w" -o hinay-admin .
+```
+
+后端只提供 API (`/api/v1`)、上传文件 (`/upload`)、接口文档 (`/swagger` / `api.json`) 与健康检查,
+不托管任何前端页面。配置文件: 首次启动无配置时按零依赖演示默认值自动生成
+(生产请用 `./hinay-admin install --db-type=mysql ...` 生成或手工编写), 建库走 `make initdb`。
+
+**前端** (`web_src/`), 两种形态任选:
+
+| 形态 | 构建 | 运行要求 | 说明 |
+| --- | --- | --- | --- |
+| SSR (Nitro) | `yarn build` → `.output/` | 需要 Node 运行时 | 默认形态, `node .output/server/index.mjs` 启动, 前置 Nginx |
+| SPA 静态 | `yarn build:spa` → `.output/public/` | 任意静态服务器 | 与 bindata 内嵌产物相同, Nginx 直接托管 + SPA 回退 `index.html` |
+
+**Nginx 要点** (无论哪种前端形态): `/api` 与 `/upload` 反代到后端 (`:8000`), SSE 消息推送
+(`/api/v1/message/events`) 需关代理缓冲并放宽读超时, `X-Forwarded-For` 用**覆盖式**写
+`$remote_addr` (追加式会透传伪造头绕过按 IP 频控)。可直接复用的完整模板:
+`web_src/nginx.conf` (容器内形态) 与 `web_src/nginx.host.conf.example` (真机前置形态)。
+容器化一键部署见上文「Docker Compose 部署」。
+
+## 单二进制部署 (bindata)
+
+参考 Gitea 的 bindata 模式: 编译时通过 Go 构建标签把前端静态产物、配置模板与 SQLite 基线**可选地**嵌入后端二进制,
+交付物只有 `hinay-admin` 一个可执行文件。**客户拿到二进制双击即用** —— 首次启动自动生成零依赖配置
+(SQLite + 内嵌 Redis), 自动建库并灌入种子数据, 无需安装 MySQL/Redis/Node/Nginx。
+不带 `bindata` 标签的普通构建行为完全不变 (前后端分离, 前端走 Nuxt/Nginx, MySQL 经 `make initdb`)。
+
+**三种交付形态**: bindata 二进制挂载全部数据库方言驱动 (mysql/sqlite/pgsql/mssql/oracle/dm/clickhouse,
+底层均为纯 Go), 因此形态 2/3 是**同一份二进制**, 数据库与 Redis 选型是纯配置行为 ——
+
+| 形态 | 构建 | 数据库 | Redis | 说明 |
+| --- | --- | --- | --- | --- |
+| 1. 常规 (前后端分离) | 普通构建 / `make release-plain` / Docker | 外部 (默认 MySQL) | 外部 | 开发与传统生产形态, 前端走 Nuxt/Nginx (`web_src yarn build` → `.output`) |
+| 2. 单二进制 + 外部服务 | `make dist` / `make release` | 外部: `install --db-type=mysql` 或手工改 `database.default.type` | 外部: `redis.embed: false` | 前后端同源, 无需 Nginx |
+| 3. 单二进制零依赖 (演示) | 同上 | 内嵌 SQLite (首启动自动建库) | 内嵌: `redis.embed: true` | 默认形态, 双击即用 |
+
+**切换数据库无需重新编译**: 修改 `manifest/config/config.yaml` 的 `database.default.type` 与连接参数即可
+(例如 mysql → dm, 前提是数据已导入目标库; 各方言建库基线可用 `make gen-sql DIALECT=<方言>` 生成)。
+注意: 仅 mysql/sqlite 经过完整验证 (含 dump 备份与自动建库); pgsql/mssql/oracle/dm 的 ormfill 钩子与
+转换基线已就绪但**未经真实实例回放**, 切换前请自行验证。
+
+### 1. 构建
+
+```bash
+cd server
+make dist           # 本机单二进制: 前端 SPA + MySQL->SQLite 基线转换 + bindata 嵌入编译
+make release        # 交叉编译单二进制: linux/windows/darwin × amd64/arm64 -> server/dist/
+make release-plain  # 交叉编译前后端分离后端 (不带 bindata) -> server/dist/
+```
+
+`make release` 的依赖链为纯 Go (CGO_ENABLED=0), 无需目标平台工具链;
+`RELEASE_TARGETS="linux/amd64 linux/arm64" make release` 可自定义平台清单。
+`make release-plain` 仅编译后端 (前端经 `web_src yarn build` 产出 `.output` 独立部署),
+驱动集合与常规构建一致 (见 main.go)。
+
+原理:
+
+- `web_src` 的 `yarn build:spa` 以 `NUXT_BUILD_SPA=true nuxt generate` 关闭 SSR, 产出纯静态 SPA (`.output/public`);
+- `tools/sqlconv` 把 MySQL 基线 `init.sql` 自动转换为 SQLite 方言基线 `init.sqlite.sql`
+  (类型/自增/索引/约束/注释方言替换, 内置临时库回放验证), 随 dist 自动重跑;
+- `server/tools/dist-assets.sh` 把 SPA 产物、两个配置模板与 SQLite 基线拷入 `server/internal/packed/` (gitignore);
+- `-tags bindata` 命中 `internal/packed/bindata.go` 的 `//go:embed all:webdist` (`all:` 必须 —— 裸目录嵌入会排除 `_nuxt/`),
+  并经 `main_bindata.go` 挂载全部数据库方言驱动 —— 同一份二进制改 `database.default.type` 即可在各方言间切换;
+- ⚠️ 构建入口是 `go build .` 不是 `go build main.go` —— 后者只编译单文件, 会丢掉 `main_bindata.go` 的驱动挂载。
+
+### 2. 运行 (零依赖演示, 默认)
+
+```bash
+./hinay-admin    # 从任意目录启动 (建议二进制所在目录; gcfg 在 工作目录/可执行文件目录 的 manifest/config 找配置)
+```
+
+首次启动自动完成: 生成 `manifest/config/config.yaml` (0600, jwt.secret/TOTP 主密钥随机) →
+进程内启动内嵌 Redis (miniredis, 随机空闲端口) → 创建 `resource/upload` 与 `data/` →
+执行内嵌 SQLite 基线建表+种子 (幂等, 重启不重复)。访问 `http://127.0.0.1:8000`, 默认账号 `admin` / `123456`。
+
+> 演示定位: SQLite 面向单机; 内嵌 Redis 数据不落盘 (重启即失, 表现为在线状态/验证码等瞬态数据清空)。
+> 已有 config.yaml 时自动生成逻辑绝不触碰现有配置。
+
+> ⚠️ 开发机注意 (GoFrame 配置发现机制): gcfg 在 develop 模式 (默认) 会把**编译时记录的 main 包源码路径**
+> 追加进配置搜索路径 —— 因此在构建机上, 二进制从任意目录启动都会找到仓库里的
+> `server/manifest/config/config.yaml` (开发库配置), 自动生成逻辑不会触发, 这是正常现象。
+> 客户机器上没有源码树, 自动生成才会生效。在构建机上模拟"客户首启动":
+> `GF_GMODE=PRODUCT GF_GCFG_PATH=$(pwd) ./hinay-admin` (空目录中执行)。
+
+### 3. 安装向导 (定制配置)
+
+```bash
+./hinay-admin install                                  # = 零依赖演示配置 (同首次启动的自动生成)
+./hinay-admin install --db-type=mysql --db-host=10.0.0.8 --db-user=hinay --db-pass=secret --redis-addr=10.0.0.9:6379
+./hinay-admin install --db-file=data/demo.db --redis-embed=true   # sqlite 变体
+```
+
+- 不带任何 `--db-*` 连接参数默认 sqlite; 显式传任一 `--db-*` 参数 (或 `--db-type=mysql`) 生成 MySQL 配置;
+- MySQL 模式需自行先执行 `manifest/sql/init.sql` 建库 (sqlite 模式启动时自动建库);
+- **已存在 config.yaml 时拒绝覆盖**, 确需重新生成加 `--force`;
+- 全部参数见 `./hinay-admin install --help`。
+
+生产部署请用 `--db-type=mysql` 并关闭 `redis.embed` 指向真实 MySQL/Redis; 前置 nginx 只需一条 `location /` 反代到 `:8000`。
+
+### 4. 备份导出 (dump)
+
+参考 Gitea dump: 把数据库全量数据、上传资源文件与配置快照打包为一个 zip, 用于迁移与离线备份:
+
+```bash
+./hinay-admin dump                          # 全量导出 -> hinay-dump-<时间戳>.zip
+./hinay-admin dump --file=backup.zip        # 指定输出
+./hinay-admin dump --skip-config            # 不导出 config.yaml (含密钥, 默认导出并告警)
+```
+
+- zip 结构: `meta.txt` / `db/schema.sql` (当前方言建库基线) / `db/data.sql` (全表 `REPLACE INTO` 批量数据) / `resource/upload/**` / `config/config.yaml`;
+- 支持 sqlite / mysql; 数据经 database/sql 直连导出, **不经过 ormfill 租户注入** —— 多租户开启时也能导出全部租户数据;
+- 恢复: 自行创建空库 → 执行 `db/schema.sql` → 执行 `db/data.sql` → 还原 `resource/upload`;
+  `schema.sql` 已剥离 `CREATE DATABASE`/`USE`, 可建到任意库名;
+- ⚠️ 产物含数据库密码与签名密钥, 按生产密级保管。
+
+### 5. 其他数据库方言基线 (按需生成, 未实测)
+
+`tools/sqlconv` 支持把 `init.sql` (MySQL 基线) 转换为多种方言, 产物在 `manifest/sql/init.<dialect>.sql`:
+
+```bash
+cd server
+make gen-sql DIALECT=pgsql    # 可选: sqlite | pgsql | mssql | oracle | dm
+```
+
+- 仅 **sqlite** 经临时库全量回放实测 (语法+幂等, 随 `make dist` 自动重跑并用于 bindata 演示);
+- **pgsql / mssql / oracle / dm** 按各方言公开语法文档实现转换 (类型映射/自增主键/索引与注释迁移/
+  幂等守卫: pgsql `ON CONFLICT`、mssql T-SQL `IF` 守卫、oracle/dm PL/SQL 块与 DUAL 行守卫),
+  **未经真实实例回放验证**, 产物头部有醒目声明 —— 使用前请在目标库验证;
+- clickhouse 不在支持范围 (分析型库, 无自增主键/唯一约束语义, 不适合作为业务库基线);
+- init.sql 变更后需重跑对应方言的 `make gen-sql` 并提交产物。
 
 ## 配置说明
 
